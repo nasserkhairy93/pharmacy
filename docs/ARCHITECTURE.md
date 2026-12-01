@@ -17,6 +17,7 @@ database, user accounts, and an API any screen (web, mobile, POS) can use.
 
 ## Layers (dependencies point inward)
 ```
+frontend/       Arabic web screens (vanilla JS) calling the API
 api/            HTTP only: routers, request/response schemas, auth dependencies
 application/    Use cases: create_sale, create_purchase, customer_return, alerts ...
 domain/         Pure rules: FEFO batch allocation, expiry maths, money rounding, errors
@@ -48,7 +49,7 @@ infrastructure/ SQLAlchemy models, DB session, password/JWT helpers
 ## Known limits / next steps
 - Business timezone for the daily report is fixed to Africa/Cairo (`reports_service.BUSINESS_TZ`).
 - Cancelling a whole sale is done by returning its lines; there is no "void" screen yet.
-- No web screen is wired to the API yet. `index.html` still works standalone with browser storage.
+- The web screens are plain HTML/JS in `frontend/` (no build step), served by the API at `/`. `index.html` at the repo root is the old standalone version.
 - Not included: barcode scanner UI, printing receipts, insurance/customer accounts, multi-branch.
 
 ## CI

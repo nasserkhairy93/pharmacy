@@ -107,3 +107,9 @@ def test_daily_report_and_search(client, admin, drug):
     assert client.get("/api/v1/drugs?q=بانادول", headers=admin).json()[0]["id"] == drug["id"]
     assert client.get("/api/v1/drugs?q=panadol extra", headers=admin).json()[0]["id"] == drug["id"]
     assert client.get("/api/v1/drugs?q=zzzz", headers=admin).json() == []
+
+
+def test_frontend_served(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "نظام الصيدلية" in r.text
+    assert client.get("/app.js").status_code == 200

@@ -3,3 +3,6 @@ __pycache__/
 .env
 *.db
 .pytest_cache/
+.venv/
+.local.env
+*.db

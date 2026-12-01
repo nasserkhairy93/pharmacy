@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>نظام الصيدلية</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="login" hidden>
+  <form id="loginForm" class="box login">
+    <h1>💊 نظام الصيدلية</h1>
+    <label>اسم المستخدم</label><input name="u" autocomplete="username" required>
+    <label>كلمة المرور</label><input name="p" type="password" autocomplete="current-password" required>
+    <button class="b">دخول</button>
+    <p id="loginErr" class="err"></p>
+  </form>
+</div>
+<div id="app" hidden>
+  <header><h1>💊 نظام الصيدلية</h1><span><small id="who"></small> <button class="b s x" id="logout">خروج</button></span></header>
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
