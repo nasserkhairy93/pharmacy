@@ -1,0 +1,186 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\Pharmacy;
+use App\Services\PharmacyException;
+use App\Services\StockImport;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
+
+class ApiController extends Controller
+{
+    /** action => required permission ("a|b" = either). null = any signed-in user. */
+    private const ACTIONS = [
+        'dashboard' => null,
+        'drugs' => null, 'drug_get' => null, 'drug_barcode' => null,
+        'drug_save' => 'drugs_edit', 'drug_active' => 'drugs_edit',
+        'suppliers' => 'purchase',
+        'purchases' => 'purchase', 'purchase_save' => 'purchase',
+        'sales' => 'sell', 'sale_get' => 'sell', 'sale_save' => 'sell',
+        'return_customer' => 'return_customer', 'return_supplier' => 'return_supplier',
+        'stock' => null, 'batches' => null, 'movements' => null, 'adjust' => 'adjust',
+        'alerts' => null, 'daily' => 'reports',
+        'users' => 'users', 'user_save' => 'users', 'change_password' => null,
+        'settings' => null, 'settings_save' => 'users', 'phone_info' => null,
+        'import_preview' => 'purchase', 'import_commit' => 'purchase',
+    ];
+
+    private function fail(string $msg, int $code): JsonResponse
+    {
+        return response()->json(['error' => $msg], $code);
+    }
+
+    private function user(Request $r): ?array
+    {
+        $id = $r->session()->get('uid');
+        if (!$id) return null;
+        $u = DB::selectOne('SELECT * FROM ph_users WHERE id=? AND active=1', [$id]);
+        if (!$u) return null;
+        // A password change (own or by an admin) ends every other session of that user.
+        if ($r->session()->get('pwv') !== sha1($u->password_hash)) {
+            $r->session()->forget('uid');
+
+            return null;
+        }
+
+        return (array) $u;
+    }
+
+    public function login(Request $r, Pharmacy $ph): JsonResponse
+    {
+        $key = 'login:' . $r->ip();
+        if (RateLimiter::tooManyAttempts($key, 10)) return $this->fail('Too many attempts. Wait a minute.', 429);
+        $name = (string) $r->input('username', '');
+        $pw = (string) $r->input('password', '');
+        $u = ($name !== '' && $pw !== '') ? $ph->authenticate($name, $pw) : null;
+        if (!$u) {
+            RateLimiter::hit($key, 60);
+
+            return $this->fail('Wrong username or password', 401);
+        }
+        RateLimiter::clear($key);
+        $r->session()->regenerate();
+        $r->session()->put('uid', (int) $u['id']);
+        $r->session()->put('pwv', sha1($u['password_hash']));
+        $ph->audit((int) $u['id'], 'login', '');
+
+        return response()->json(['user' => $ph->publicUser($u), 'settings' => $ph->settings(), 'csrf' => csrf_token()]);
+    }
+
+    /** The https address a phone on the same Wi-Fi should open (written by pharmacy:serve --phone). */
+    public function phoneInfo(): JsonResponse
+    {
+        $file = storage_path('app/phone.json');
+        $info = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        $alive = false;
+        if (! empty($info['port'])) {
+            $s = @stream_socket_client('tcp://127.0.0.1:' . (int) $info['port'], $e, $m, 0.3);
+            if ($s) { fclose($s); $alive = true; }
+        }
+
+        return response()->json(['url' => $info['url'] ?? null, 'ip' => $info['ip'] ?? null, 'alive' => $alive]);
+    }
+
+    public function logout(Request $r): JsonResponse
+    {
+        $r->session()->invalidate();
+        $r->session()->regenerateToken();
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function me(Request $r, Pharmacy $ph): JsonResponse
+    {
+        $u = $this->user($r);
+        if (!$u) return $this->fail('Not logged in', 401);
+
+        return response()->json(['user' => $ph->publicUser($u), 'settings' => $ph->settings()]);
+    }
+
+    /** The Excel import report, straight from the machine the app runs on. */
+    public function importReport(Request $r, StockImport $import)
+    {
+        if (!$this->user($r)) return $this->fail('Not logged in', 401);
+        $path = $import->reportPath();
+        if (!is_file($path)) return $this->fail('No import report yet', 404);
+
+        return response()->download($path, 'stock_import_report.xlsx');
+    }
+
+    public function act(Request $r, Pharmacy $ph, StockImport $import, string $action): JsonResponse
+    {
+        if (!array_key_exists($action, self::ACTIONS)) return $this->fail('Unknown action', 404);
+        $u = $this->user($r);
+        if (!$u) return $this->fail('Not logged in', 401);
+        $need = self::ACTIONS[$action];
+        if ($need !== null) {
+            $ok = false;
+            foreach (explode('|', $need) as $perm) {
+                if ($ph->can($u, $perm)) {
+                    $ok = true;
+                    break;
+                }
+            }
+            if (!$ok) return $this->fail('Not allowed: your role lacks permission for this', 403);
+        }
+        $b = $r->json()->all() ?: $r->all();
+
+        try {
+            return response()->json($this->dispatch($action, $b, $u, $ph, $import));
+        } catch (PharmacyException $e) {
+            return $this->fail($e->getMessage(), $e->status);
+        }
+    }
+
+    private function dispatch(string $action, array $b, array $u, Pharmacy $ph, StockImport $import): array
+    {
+        $id = fn () => (int) ($b['id'] ?? 0);
+
+        switch ($action) {
+            case 'dashboard': return $ph->dashboard();
+
+            case 'drugs': return ['rows' => $ph->search((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 30), (int) ($b['offset'] ?? 0))];
+            case 'drug_get': return $ph->drug($id());
+            case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
+            case 'drug_save': return $ph->drugSave($b, $u);
+            case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
+
+            case 'suppliers': return ['rows' => array_map(fn ($r) => ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone],
+                DB::select('SELECT * FROM suppliers ORDER BY name'))];
+
+            case 'purchases': return ['rows' => $ph->purchases((int) ($b['limit'] ?? 50))];
+            case 'purchase_save': return $ph->purchaseSave($b, $u);
+
+            case 'sales': return ['rows' => $ph->sales((int) ($b['limit'] ?? 50), (string) ($b['q'] ?? ''))];
+            case 'sale_get': return $ph->saleGet($id());
+            case 'sale_save': return $ph->saleSave($b, $u);
+
+            case 'return_customer': return $ph->customerReturn($b, $u);
+            case 'return_supplier': return $ph->supplierReturn($b, $u);
+
+            case 'stock': return ['rows' => $ph->stock((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 100), (int) ($b['offset'] ?? 0))];
+            case 'batches': return ['rows' => $ph->batches((int) ($b['drug_id'] ?? 0))];
+            case 'movements': return ['rows' => $ph->movements((int) ($b['drug_id'] ?? 0))];
+            case 'adjust': return $ph->adjust($b, $u);
+
+            case 'alerts': return $ph->alerts(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null);
+            case 'daily': return $ph->daily($b['day'] ?? null);
+
+            case 'users': return ['rows' => $ph->users()];
+            case 'user_save': return $ph->userSave($b, $u);
+            case 'change_password': return $ph->changePassword($u, (string) ($b['current'] ?? ''), (string) ($b['password'] ?? ''));
+
+            case 'settings': return $ph->settings();
+            case 'settings_save': return $ph->settingsSave($b);
+            case 'phone_info': return $this->phoneInfo()->getData(true);
+
+            case 'import_preview': return $import->preview((string) ($b['file'] ?? ''));
+            case 'import_commit': return $import->commit((string) ($b['file'] ?? ''), (string) ($b['fixed'] ?? ''), $u);
+        }
+
+        throw new PharmacyException('Unknown action', 404);
+    }
+}

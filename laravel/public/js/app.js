@@ -1,0 +1,698 @@
+/* Pharmacy app: one page, no framework. Talks to /api/{action}. */
+'use strict';
+
+let CSRF = document.querySelector('meta[name=csrf-token]').content;
+const S = { user: null, tab: 'home', cart: [], buy: { lines: [] }, settings: {}, unit: 'b' };
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (cents) => (Number(cents || 0) / 100).toFixed(2);
+const num = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
+
+function toast(msg, kind) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show' + (kind ? ' ' + kind : '');
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => { t.className = ''; }, 2600);
+}
+
+async function api(action, body) {
+  const r = await fetch('/api/' + action, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF },
+    body: JSON.stringify(body || {}),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 419) { CSRF = ''; throw new Error('انتهت الجلسة، أعد تحميل الصفحة'); }
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+
+async function run(fn) {
+  try { return await fn(); } catch (e) { toast(e.message, 'bad'); }
+}
+
+function modal(html) { $('mbox').innerHTML = html; $('modal').classList.add('open'); }
+function closeModal() { $('modal').classList.remove('open'); }
+$('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+const ROLES = { admin: 'مدير', pharmacist: 'صيدلي', cashier: 'كاشير' };
+const can = (perm) => {
+  const r = S.user && S.user.role;
+  const map = {
+    sell: ['admin', 'pharmacist', 'cashier'], return_customer: ['admin', 'pharmacist', 'cashier'],
+    return_supplier: ['admin', 'pharmacist'], purchase: ['admin', 'pharmacist'], drugs_edit: ['admin', 'pharmacist'],
+    adjust: ['admin', 'pharmacist'], reports: ['admin', 'pharmacist'], users: ['admin'],
+  };
+  return (map[perm] || []).includes(r);
+};
+
+/* ------------------------------------------------------------------ login */
+
+function loginView() {
+  $('app').innerHTML = `
+  <div class="card login">
+    <h1>💊 الصيدلية</h1>
+    <div class="sub">نظام إدارة الصيدلية</div>
+    <form id="loginForm">
+      <label>اسم المستخدم</label><input name="u" autocomplete="username" required>
+      <label>كلمة المرور</label><input name="p" type="password" autocomplete="current-password" required>
+      <div class="err" id="loginErr"></div>
+      <button class="b pri" style="width:100%;margin-top:8px">دخول</button>
+    </form>
+  </div>`;
+  $('loginForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api('login', { username: f.u.value, password: f.p.value });
+      if (r.csrf) { CSRF = r.csrf; document.querySelector('meta[name=csrf-token]').content = r.csrf; }
+      S.user = r.user; S.settings = r.settings || {};
+      boot();
+    } catch (err) {
+      $('loginErr').textContent = err.message === 'Wrong username or password' ? 'اسم المستخدم أو كلمة المرور غلط' : err.message;
+    }
+  };
+}
+
+/* ------------------------------------------------------------------- shell */
+
+const TABS = [
+  ['home', 'الرئيسية', null],
+  ['sell', 'بيع', 'sell'],
+  ['buy', 'شراء من مورد', 'purchase'],
+  ['returns', 'مرتجعات', 'return_customer'],
+  ['stock', 'المخزون', null],
+  ['alerts', 'التنبيهات', null],
+  ['drugs', 'الأصناف', null],
+  ['users', 'المستخدمين', 'users'],
+  ['settings', 'الإعدادات', 'users'],
+];
+
+function shell() {
+  const tabs = TABS.filter(([, , perm]) => !perm || can(perm));
+  $('app').innerHTML = `
+    <header class="top">
+      <h1>💊 الصيدلية</h1>
+      <div class="row">
+        <span class="who">${esc(S.user.full_name || S.user.username)} · ${ROLES[S.user.role] || S.user.role}</span>
+        <button id="btnAcct">حسابي</button>
+        <button id="btnOut">خروج</button>
+      </div>
+    </header>
+    <nav class="tabs" id="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+    <main id="main"></main>`;
+  $('tabs').onclick = (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (b) { S.tab = b.dataset.tab; shell(); }
+  };
+  $('btnOut').onclick = async () => { await fetch('/api/logout', { method: 'POST', headers: { 'X-CSRF-TOKEN': CSRF } }); S.user = null; loginView(); };
+  $('btnAcct').onclick = accountDlg;
+  renderTab();
+}
+
+function renderTab() {
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, alerts: alertsView, drugs: drugsView, users: usersView, settings: settingsView };
+  (map[S.tab] || homeView)();
+}
+
+function accountDlg() {
+  modal(`<h3 style="margin-top:0">حسابي</h3>
+    <div class="muted">${esc(S.user.username)} · ${ROLES[S.user.role] || S.user.role}</div>
+    <label>كلمة المرور الحالية</label><input id="cp0" type="password" autocomplete="current-password">
+    <label>كلمة المرور الجديدة (8 أحرف على الأقل)</label><input id="cp1" type="password" autocomplete="new-password">
+    <div class="row" style="margin-top:12px">
+      <button class="b pri" id="cpGo">تغيير كلمة المرور</button>
+      <button class="b" onclick="closeModal()">إغلاق</button>
+    </div>`);
+  $('cpGo').onclick = () => run(async () => {
+    await api('change_password', { current: $('cp0').value, password: $('cp1').value });
+    closeModal(); toast('تم تغيير كلمة المرور', 'ok');
+  });
+}
+
+/* -------------------------------------------------------------------- home */
+
+async function homeView() {
+  const d = await run(() => api('dashboard'));
+  if (!d) return;
+  const t = d.today;
+  $('main').innerHTML = `
+    <div class="grid cols-4" style="margin-bottom:12px">
+      <div class="stat"><div class="k">مبيعات اليوم</div><div class="v">${money(t.revenue)}</div></div>
+      <div class="stat"><div class="k">ربح اليوم</div><div class="v ok">${money(t.profit)}</div></div>
+      <div class="stat"><div class="k">فواتير اليوم</div><div class="v">${t.invoices}</div></div>
+      <div class="stat"><div class="k">منتهي الصلاحية</div><div class="v ${d.counts.expired ? 'bad' : ''}">${d.counts.expired}</div></div>
+      <div class="stat"><div class="k">قريب ينتهي</div><div class="v ${d.counts.near_expiry ? 'warn' : ''}">${d.counts.near_expiry}</div></div>
+      <div class="stat"><div class="k">أصناف ناقصة</div><div class="v ${d.counts.low_stock ? 'warn' : ''}">${d.counts.low_stock}</div></div>
+    </div>
+    <div class="card">
+      <h2>آخر الفواتير</h2>
+      <table><thead><tr><th>رقم</th><th>الوقت</th><th>العميل</th><th class="num">الصافي</th><th></th></tr></thead><tbody>
+        ${d.recent.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc((s.at || '').slice(11, 16))}</td><td>${esc(s.customer || '—')}</td>
+          <td class="num">${money(s.net)}</td><td><button class="sm" onclick="openSale(${s.id})">تفاصيل</button></td></tr>`).join('')
+        || `<tr><td colspan="5" class="muted">لا توجد فواتير بعد. ابدأ بتسجيل فاتورة شراء من مورد.</td></tr>`}
+      </tbody></table>
+    </div>
+    <div class="card small muted">الكتالوج: ${d.drugs.toLocaleString('en-US')} صنف · تنبيه الصلاحية قبل ${d.settings.near_expiry_days} يوم</div>`;
+}
+
+/* -------------------------------------------------------------------- sell */
+
+async function sellView() {
+  S.cart = S.cart || [];
+  $('main').innerHTML = `
+    <div class="pos">
+      <div class="card">
+        <h2>فاتورة بيع جديدة</h2>
+        <label>الصنف (اسم عربي أو إنجليزي أو باركود)</label>
+        <div class="inline">
+          <div style="flex:1 1 240px"><input id="q" placeholder="ابحث بالاسم أو امسح الباركود" autocomplete="off"></div>
+          <div style="flex:0 0 110px"><label>الوحدة</label>
+            <select id="unit"><option value="b">علبة</option><option value="s">شريط</option></select></div>
+          <div style="flex:0 0 auto"><button class="b" id="scanBtn" title="مسح باركود بالكاميرا">📷 مسح</button></div>
+        </div>
+        <div class="results" id="results" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <div class="row"><h2 style="margin:0">الفاتورة</h2><span class="spacer"></span><span class="muted small" id="cartCount"></span></div>
+        <div id="cart"></div>
+        <label>العميل (اختياري)</label><input id="customer" placeholder="اسم العميل">
+        <div class="inline" style="margin-top:8px">
+          <div><label>خصم %</label><input id="disc" type="number" min="0" max="100" step="0.5" value="0"></div>
+          <div><button class="b ok" id="saveSale" style="width:100%">حفظ الفاتورة</button></div>
+        </div>
+        <div id="totals" style="margin-top:10px"></div>
+      </div>
+    </div>`;
+  $('q').oninput = debounce(async () => {
+    const q = $('q').value.trim();
+    if (q.length < 1) { $('results').innerHTML = ''; return; }
+    const r = await run(() => api('drugs', { q, limit: 12 }));
+    if (!r) return;
+    $('results').innerHTML = r.rows.length ? r.rows.map((d) => `
+      <div class="r" onclick="addToCart(${d.id})">
+        <b>${esc(d.name_en)}</b>
+        <span class="muted small">${esc(d.name_ar)}</span>
+        <span class="spacer"></span>
+        <span class="chip">${money(d.price)}</span>
+      </div>`).join('') : `<div class="r muted">مفيش نتائج</div>`;
+  }, 220);
+  $('unit').value = S.unit;
+  $('unit').onchange = () => { S.unit = $('unit').value; };
+  $('scanBtn').onclick = () => scanFlow((d) => { addToCart(d.id); return true; });
+  $('saveSale').onclick = saveSale;
+  $('disc').oninput = renderCart;
+  renderCart();
+}
+
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+async function addToCart(drugId) {
+  const d = await run(() => api('drug_get', { id: drugId }));
+  if (!d) return;
+  const spb = Number(d.strips_per_box) || 1;
+  const byStrip = S.unit === 's' && spb > 1;
+  const price = byStrip ? Math.round(d.price / spb) : d.price;
+  const line = S.cart.find((l) => l.drug_id === d.id && l.price === price);
+  if (line) line.qty++;
+  else S.cart.push({ drug_id: d.id, name: d.name_en, name_ar: d.name_ar, qty: 1, price,
+    spb, unit: byStrip ? 'شريط' : (spb > 1 ? 'علبة' : '') });
+  if (S.unit === 's' && spb <= 1) toast('الصنف ده بيتحسب علبة (مفيش شرائط مسجلة)', 'warn');
+  $('q').value = ''; $('results').innerHTML = '';
+  renderCart();
+  $('q').focus();
+}
+
+function cartQty(i, delta) {
+  const l = S.cart[i];
+  l.qty = Math.max(1, l.qty + delta);
+  renderCart();
+}
+function cartRemove(i) { S.cart.splice(i, 1); renderCart(); }
+function cartPrice(i, v) { S.cart[i].price = Math.round(Number(v || 0) * 100); renderCart(); }
+
+function cartTotals() {
+  const gross = S.cart.reduce((a, l) => a + l.price * l.qty, 0);
+  const pct = Math.min(100, Math.max(0, Number($('disc') ? $('disc').value : 0) || 0));
+  const net = Math.round(gross * (100 - pct) / 100);
+  return { gross, pct, net };
+}
+
+function renderCart() {
+  const box = $('cart');
+  if (!box) return;
+  if (!S.cart.length) { box.innerHTML = `<div class="muted" style="padding:12px 0">الفاتورة فاضية</div>`; $('totals').innerHTML = ''; $('cartCount').textContent = ''; return; }
+  box.innerHTML = `<table class="cart"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
+    ${S.cart.map((l, i) => `<tr>
+      <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
+      <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button> ${l.qty} <button class="sm" onclick="cartQty(${i},1)">+</button></td>
+      <td><input style="width:90px;padding:4px" value="${money(l.price)}" onchange="cartPrice(${i},this.value)"></td>
+      <td class="num">${money(l.price * l.qty)}</td>
+      <td><button class="sm" onclick="cartRemove(${i})">✕</button></td></tr>`).join('')}
+  </tbody></table>`;
+  const t = cartTotals();
+  $('totals').innerHTML = `
+    <div class="totals"><span class="muted">الإجمالي قبل الخصم</span><span>${money(t.gross)}</span></div>
+    <div class="totals"><span class="muted">خصم ${t.pct}%</span><span>−${money(t.gross - t.net)}</span></div>
+    <div class="totals grand"><span>الصافي</span><span>${money(t.net)}</span></div>`;
+  $('cartCount').textContent = S.cart.reduce((a, l) => a + l.qty, 0) + ' وحدة';
+}
+
+async function saveSale() {
+  if (!S.cart.length) return toast('الفاتورة فاضية', 'bad');
+  const t = cartTotals();
+  const sale = await run(() => api('sale_save', {
+    lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, unit_price: money(l.price) })),
+    discount_pct: t.pct,
+    customer: $('customer').value.trim(),
+  }));
+  if (!sale) return;
+  S.cart = [];
+  renderCart();
+  toast('تم حفظ الفاتورة ' + sale.ref, 'ok');
+  printSale(sale);
+  openSale(sale.id);
+}
+
+function printSale(sale) {
+  const rows = sale.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${Math.abs(l.qty)}</td><td>${money(l.unit_price)}</td><td>${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    <div style="text-align:center">${esc(sale.ref)} · ${esc(sale.at)}</div>
+    <div style="text-align:center">${esc(sale.customer || '')}</div>
+    <hr>
+    <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>كمية</th><th>سعر</th><th>إجمالي</th></tr></thead><tbody>${rows}</tbody></table>
+    <hr>
+    <div style="display:flex;justify-content:space-between"><span>قبل الخصم</span><span>${money(sale.gross)}</span></div>
+    ${sale.discount_pct ? `<div style="display:flex;justify-content:space-between"><span>خصم ${sale.discount_pct}%</span><span>−${money(sale.gross - sale.net)}</span></div>` : ''}
+    <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px"><span>الإجمالي</span><span>${money(sale.net)}</span></div>
+    <div style="text-align:center;margin-top:6px">شكرًا لزيارتكم</div>
+  </div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+async function openSale(id) {
+  const s = await run(() => api('sale_get', { id }));
+  if (!s) return;
+  modal(`<h3 style="margin-top:0">فاتورة ${esc(s.ref)}</h3>
+    <div class="muted small">${esc(s.at)} · ${esc(s.cashier || '')} · ${esc(s.customer || 'بدون عميل')}</div>
+    <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الصلاحية</th><th>الكمية</th><th class="num">السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
+      ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${Math.abs(l.qty)}</td>
+        <td class="num">${money(l.unit_price)}</td><td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td>
+        <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]})">مرتجع (${s.returnable[l.id]})</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>
+    <div class="row" style="margin-top:10px"><span class="spacer"></span><b>الصافي: ${money(s.net)}</b></div>
+    <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+  $('mbox').classList.add('wide');
+}
+
+function returnLine(moveId, max) {
+  modal(`<h3 style="margin-top:0">مرتجع عميل</h3>
+    <div class="muted small">المتاح للإرجاع: ${max}</div>
+    <label>الكمية</label><input id="rq" type="number" min="1" max="${max}" value="${max}">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="rGo">تسجيل المرتجع</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('rGo').onclick = () => run(async () => {
+    const r = await api('return_customer', { sale_movement_id: moveId, qty: Number($('rq').value) });
+    closeModal(); toast('تم المرتجع ' + r.ref, 'ok'); renderTab();
+  });
+}
+
+/* --------------------------------------------------------------------- buy */
+
+async function buyView() {
+  S.buy = { lines: [] };
+  $('main').innerHTML = `
+    <div class="card">
+      <h2>فاتورة شراء من مورد</h2>
+      <div class="inline">
+        <div><label>المورد</label><input id="sup" list="supList" placeholder="اسم المورد"><datalist id="supList"></datalist></div>
+        <div><label>رقم فاتورة المورد</label><input id="invNo"></div>
+        <div><label>التاريخ</label><input id="invDate" type="date"></div>
+      </div>
+      <label style="margin-top:12px">أضف صنف (ابحث بالاسم أو الباركود)</label>
+      <div class="inline"><div style="flex:1 1 240px"><input id="bq" placeholder="بحث..." autocomplete="off"></div>
+        <div style="flex:0 0 auto"><button class="b" id="bscan" title="مسح باركود بالكاميرا">📷 مسح</button></div></div>
+      <div class="results" id="bres" style="margin-top:8px"></div>
+      <div id="blines" style="margin-top:12px"></div>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><b id="btotal">0.00</b><button class="b pri" id="bsave">حفظ فاتورة الشراء</button></div>
+    </div>
+    <div class="card"><h2>آخر فواتير الشراء</h2><div id="plist" class="muted">...</div></div>`;
+  $('invDate').value = new Date().toISOString().slice(0, 10);
+  api('suppliers').then((r) => { $('supList').innerHTML = r.rows.map((s) => `<option value="${esc(s.name)}">`).join(''); }).catch(() => {});
+  $('bq').oninput = debounce(async () => {
+    const q = $('bq').value.trim();
+    if (!q) { $('bres').innerHTML = ''; return; }
+    const r = await run(() => api('drugs', { q, limit: 10 }));
+    if (!r) return;
+    $('bres').innerHTML = r.rows.map((d) => `<div class="r" onclick="addBuyLine(${d.id})"><b>${esc(d.name_en)}</b><span class="muted small">${esc(d.name_ar)}</span><span class="spacer"></span><span class="chip">${money(d.price)}</span></div>`).join('') || `<div class="r muted">مفيش نتائج</div>`;
+  }, 220);
+  $('bscan').onclick = () => scanFlow((d) => { addBuyLine(d.id); return true; });
+  $('bsave').onclick = savePurchase;
+  renderBuyLines();
+  const p = await run(() => api('purchases', { limit: 10 }));
+  if (p) $('plist').innerHTML = p.rows.length ? `<table><thead><tr><th>رقم</th><th>المورد</th><th>فاتورة المورد</th><th>التاريخ</th><th class="num">الإجمالي</th></tr></thead><tbody>
+    ${p.rows.map((r) => `<tr><td>${esc(r.ref)}</td><td>${esc(r.supplier || '')}</td><td>${esc(r.supplier_invoice_no || '')}</td><td>${esc(r.invoice_date)}</td><td class="num">${money(r.total)}</td></tr>`).join('')}</tbody></table>` : 'لا توجد فواتير شراء بعد.';
+}
+
+async function addBuyLine(drugId) {
+  const d = await run(() => api('drug_get', { id: drugId }));
+  if (!d) return;
+  S.buy.lines.push({ drug_id: d.id, name: d.name_en, qty: 1, batch_no: '-', expiry: '', cost: '', sell_price: money(d.price) });
+  $('bq').value = ''; $('bres').innerHTML = '';
+  renderBuyLines();
+}
+
+function buyLineField(i, key, value) {
+  S.buy.lines[i][key] = value;
+  if (key === 'qty' || key === 'cost') renderBuyTotal();
+}
+
+function buyLineRemove(i) { S.buy.lines.splice(i, 1); renderBuyLines(); }
+
+function renderBuyTotal() {
+  const total = S.buy.lines.reduce((a, l) => a + (Number(l.cost) || 0) * 100 * (Number(l.qty) || 0), 0);
+  const el = $('btotal');
+  if (el) el.textContent = 'إجمالي التكلفة: ' + money(total);
+}
+
+function renderBuyLines() {
+  const box = $('blines');
+  if (!box) return;
+  if (!S.buy.lines.length) { box.innerHTML = '<div class="muted">مفيش أصناف في الفاتورة</div>'; renderBuyTotal(); return; }
+  box.innerHTML = `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>رقم التشغيلة</th><th>الصلاحية (شهر/سنة)</th><th>سعر الشريط/الوحدة</th><th>سعر البيع</th><th></th></tr></thead><tbody>
+    ${S.buy.lines.map((l, i) => `<tr>
+      <td>${esc(l.name)}</td>
+      <td><input style="width:80px;padding:4px" type="number" min="1" value="${l.qty}" onchange="buyLineField(${i},'qty',this.value)"></td>
+      <td><input style="width:110px;padding:4px" value="${esc(l.batch_no)}" onchange="buyLineField(${i},'batch_no',this.value)"></td>
+      <td><input style="width:110px;padding:4px" placeholder="2027-06" value="${esc(l.expiry)}" onchange="buyLineField(${i},'expiry',this.value)"></td>
+      <td><input style="width:100px;padding:4px" type="number" step="0.01" value="${esc(l.cost)}" onchange="buyLineField(${i},'cost',this.value)"></td>
+      <td><input style="width:100px;padding:4px" type="number" step="0.01" value="${esc(l.sell_price)}" onchange="buyLineField(${i},'sell_price',this.value)"></td>
+      <td><button class="sm" onclick="buyLineRemove(${i})">✕</button></td></tr>`).join('')}
+  </tbody></table>`;
+  renderBuyTotal();
+}
+
+async function savePurchase() {
+  const lines = S.buy.lines;
+  if (!lines.length) return toast('أضف صنف واحد على الأقل', 'bad');
+  for (const l of lines) {
+    if (!l.expiry) return toast('الصلاحية مطلوبة للصنف ' + l.name, 'bad');
+    if (!Number(l.cost)) return toast('سعر التكلفة مطلوب للصنف ' + l.name, 'bad');
+  }
+  const r = await run(() => api('purchase_save', {
+    supplier: $('sup').value.trim(),
+    supplier_invoice_no: $('invNo').value.trim(),
+    invoice_date: $('invDate').value,
+    lines: lines.map((l) => ({ drug_id: l.drug_id, qty: Number(l.qty), batch_no: l.batch_no, expiry: l.expiry, cost: l.cost, sell_price: l.sell_price || null })),
+  }));
+  if (!r) return;
+  toast('تم حفظ فاتورة الشراء ' + r.ref, 'ok');
+  buyView();
+}
+
+/* ----------------------------------------------------------------- returns */
+
+async function returnsView() {
+  $('main').innerHTML = `
+    <div class="grid cols-2">
+      <div class="card">
+        <h2>مرتجع عميل</h2>
+        <div class="muted small">ابحث برقم الفاتورة، وافتح الفاتورة لاختيار الصنف الراجع.</div>
+        <label>رقم الفاتورة أو اسم العميل</label>
+        <input id="rq" placeholder="S-0001" autocomplete="off">
+        <div id="rres" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
+        <h2>مرتجع للمورد</h2>
+        <div class="muted small">اختر الصنف ثم التشغيلة والكمية الراجعة للمورد.</div>
+        <label>الصنف</label>
+        <input id="sq" placeholder="بحث..." autocomplete="off">
+        <div class="results" id="sres" style="margin-top:8px"></div>
+        <div id="sbatches" style="margin-top:10px"></div>
+      </div>
+    </div>`;
+  $('rq').oninput = debounce(async () => {
+    const q = $('rq').value.trim();
+    if (!q) { $('rres').innerHTML = ''; return; }
+    const r = await run(() => api('sales', { q, limit: 12 }));
+    if (!r) return;
+    $('rres').innerHTML = r.rows.map((s) => `<div class="r" style="cursor:pointer" onclick="openSale(${s.id})">
+      <b>${esc(s.ref)}</b><span class="muted small">${esc(s.at)}</span><span class="spacer"></span><span class="chip">${money(s.net)}</span></div>`).join('') || `<div class="muted">مفيش فواتير</div>`;
+  }, 250);
+  if (!can('return_supplier')) { $('sq').disabled = true; $('sres').innerHTML = '<div class="muted small">مش مسموح لدورك</div>'; return; }
+  $('sq').oninput = debounce(async () => {
+    const q = $('sq').value.trim();
+    if (!q) { $('sres').innerHTML = ''; return; }
+    const r = await run(() => api('drugs', { q, limit: 10 }));
+    if (!r) return;
+    $('sres').innerHTML = r.rows.map((d) => `<div class="r" onclick="supplierBatches(${d.id})"><b>${esc(d.name_en)}</b><span class="spacer"></span><span class="muted small">${esc(d.name_ar)}</span></div>`).join('') || `<div class="r muted">مفيش نتائج</div>`;
+  }, 220);
+}
+
+async function supplierBatches(drugId) {
+  const r = await run(() => api('batches', { drug_id: drugId }));
+  if (!r) return;
+  $('sbatches').innerHTML = `<table><thead><tr><th>التشغيلة</th><th>الصلاحية</th><th>المتاح</th><th></th></tr></thead><tbody>
+    ${r.rows.map((b) => `<tr><td>${esc(b.batch_no)}</td><td>${esc(b.expiry)}${b.expired ? ' <span class="chip bad">منتهي</span>' : ''}</td><td>${b.qty_on_hand}</td>
+      <td><button class="sm" onclick="supplierReturnDlg(${b.id},${b.qty_on_hand},'${esc(b.expiry)}')">إرجاع</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">مفيش تشغيلات</td></tr>'}
+  </tbody></table>`;
+}
+
+function supplierReturnDlg(batchId, max, expiry) {
+  modal(`<h3 style="margin-top:0">مرتجع للمورد</h3>
+    <div class="muted small">الصلاحية ${esc(expiry)} · المتاح ${max}</div>
+    <label>الكمية</label><input id="srq" type="number" min="1" max="${max}" value="${max}">
+    <label>المورد (اختياري)</label><input id="srsup">
+    <label>ملاحظة</label><input id="srnote">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="srGo">تسجيل</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('srGo').onclick = () => run(async () => {
+    const r = await api('return_supplier', { batch_id: batchId, qty: Number($('srq').value), supplier: $('srsup').value.trim(), note: $('srnote').value.trim() });
+    closeModal(); toast('تم المرتجع ' + r.ref, 'ok'); renderTab();
+  });
+}
+
+/* ------------------------------------------------------------------- stock */
+
+async function stockView() {
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">المخزون</h2><span class="spacer"></span><input id="stq" placeholder="بحث في المخزون" style="max-width:320px"></div>
+      <div id="strows" style="margin-top:10px" class="muted">...</div>
+    </div>
+    <div class="card" id="detail" style="display:none"></div>`;
+  const load = async () => {
+    const r = await run(() => api('stock', { q: $('stq').value.trim(), limit: 200 }));
+    if (!r) return;
+    $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th>أقرب صلاحية</th><th class="num">قيمة التكلفة</th><th></th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td>
+        <td class="num">${x.qty}${x.low ? ' <span class="chip warn">ناقص</span>' : ''}</td>
+        <td>${esc(num(x.next_expiry))}${x.expired_or_near ? ' <span class="chip bad">قريب/منتهي</span>' : ''}</td>
+        <td class="num">${money(x.cost_value)}</td>
+        <td><button class="sm" onclick="drugStock(${x.drug.id})">تفاصيل</button></td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">المخزون فاضي. سجّل فاتورة شراء.</div>';
+  };
+  $('stq').oninput = debounce(load, 250);
+  load();
+}
+
+async function drugStock(drugId) {
+  const [b, m] = await Promise.all([run(() => api('batches', { drug_id: drugId })), run(() => api('movements', { drug_id: drugId }))]);
+  if (!b || !m) return;
+  $('detail').style.display = 'block';
+  $('detail').innerHTML = `<h2>التشغيلات</h2>
+    <table><thead><tr><th>التشغيلة</th><th>الصلاحية</th><th class="num">المتاح</th><th class="num">التكلفة</th><th></th></tr></thead><tbody>
+    ${b.rows.map((x) => `<tr><td>${esc(x.batch_no)}</td><td>${esc(x.expiry)}${x.expired ? ' <span class="chip bad">منتهي</span>' : ''}</td>
+      <td class="num">${x.qty_on_hand}</td><td class="num">${money(x.cost_price)}</td>
+      <td>${can('adjust') ? `<button class="sm" onclick="adjustDlg(${x.id},${x.qty_on_hand})">جرد</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">لا توجد تشغيلات</td></tr>'}
+    </tbody></table>
+    <h2 style="margin-top:14px">حركة الصنف</h2>
+    <table><thead><tr><th>الوقت</th><th>النوع</th><th class="num">الكمية</th><th>المرجع</th><th>ملاحظة</th></tr></thead><tbody>
+    ${m.rows.map((x) => `<tr><td>${esc(x.at)}</td><td>${typeName(x.type)}</td><td class="num">${x.qty}</td><td>${esc(x.ref)}</td><td>${esc(x.note)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">لا توجد حركة</td></tr>'}
+    </tbody></table>`;
+}
+
+const typeName = (t) => ({ purchase: 'شراء', sale: 'بيع', customer_return: 'مرتجع عميل', supplier_return: 'مرتجع مورد', adjustment: 'تسوية جرد' }[t] || t);
+
+function adjustDlg(batchId, current) {
+  modal(`<h3 style="margin-top:0">تسوية جرد</h3>
+    <div class="muted small">الرصيد الحالي: ${current}</div>
+    <label>الرصيد الفعلي بعد الجرد</label><input id="aq" type="number" min="0" value="${current}">
+    <label>السبب (مطلوب)</label><input id="ar">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="aGo">حفظ التسوية</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('aGo').onclick = () => run(async () => {
+    const r = await api('adjust', { batch_id: batchId, new_qty: Number($('aq').value), reason: $('ar').value.trim() });
+    closeModal(); toast(r.changed ? 'تم تسجيل التسوية' : 'لا يوجد فرق', 'ok'); renderTab();
+  });
+}
+
+/* ------------------------------------------------------------------ alerts */
+
+async function alertsView() {
+  const a = await run(() => api('alerts'));
+  if (!a) return;
+  const rows = (list, kind) => list.length ? `<table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th class="num">المتاح</th><th></th></tr></thead><tbody>
+    ${list.map((b) => `<tr><td>${esc(b.name_en)}<br><small class="muted">${esc(b.name_ar)}</small></td><td>${esc(b.batch_no)}</td>
+      <td>${esc(b.expiry)}</td><td class="num">${b.qty_on_hand}</td>
+      <td>${can('return_supplier') ? `<button class="sm" onclick="supplierReturnDlg(${b.id},${b.qty_on_hand},'${esc(b.expiry)}')">إرجاع للمورد</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">لا يوجد</div>';
+  $('main').innerHTML = `
+    <div class="card"><h2>منتهي الصلاحية <span class="chip bad">${a.expired.length}</span></h2>${rows(a.expired)}</div>
+    <div class="card"><h2>قريب ينتهي (${a.days} يوم) <span class="chip warn">${a.near_expiry.length}</span></h2>${rows(a.near_expiry)}</div>
+    <div class="card"><h2>أصناف ناقصة <span class="chip warn">${a.low_stock.length}</span></h2>
+      ${a.low_stock.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th class="num">الحد الأدنى</th></tr></thead><tbody>
+        ${a.low_stock.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td><td class="num">${x.qty}</td><td class="num">${x.drug.min_stock}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">لا يوجد</div>'}
+    </div>`;
+}
+
+/* ------------------------------------------------------------------- drugs */
+
+async function drugsView() {
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">الأصناف</h2><span class="spacer"></span>
+        ${can('drugs_edit') ? '<button class="b pri" onclick="drugForm()">+ صنف جديد</button>' : ''}</div>
+      <input id="dq" placeholder="بحث بالاسم أو المادة الفعالة أو الباركود" style="margin-top:10px" autocomplete="off">
+      <div id="drows" style="margin-top:10px" class="muted">...</div>
+    </div>`;
+  const load = async () => {
+    const r = await run(() => api('drugs', { q: $('dq').value.trim(), limit: 50 }));
+    if (!r) return;
+    $('drows').innerHTML = r.rows.length ? `<table><thead><tr><th>الاسم</th><th>المادة الفعالة</th><th>الشركة</th><th class="num">السعر</th><th>باركود</th><th></th></tr></thead><tbody>
+      ${r.rows.map((d) => `<tr><td>${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar)}</small></td><td class="small">${esc(d.active_ingredient)}</td>
+        <td class="small">${esc(d.manufacturer)}</td><td class="num">${money(d.price)}</td><td class="small">${esc(d.barcode || '—')}</td>
+        <td>${can('drugs_edit') ? `<button class="sm" onclick="drugForm(${d.id})">تعديل</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش نتائج</div>';
+  };
+  $('dq').oninput = debounce(load, 250);
+  load();
+}
+
+async function drugForm(id) {
+  const d = id ? await run(() => api('drug_get', { id })) : { name_en: '', name_ar: '', active_ingredient: '', manufacturer: '', barcode: '', price: 0, min_stock: 5, strips_per_box: '' };
+  if (!d) return;
+  modal(`<h3 style="margin-top:0">${id ? 'تعديل صنف' : 'صنف جديد'}</h3>
+    <label>الاسم بالإنجليزي</label><input id="dn1" value="${esc(d.name_en)}">
+    <label>الاسم بالعربي</label><input id="dn2" value="${esc(d.name_ar)}">
+    <label>المادة الفعالة</label><input id="dai" value="${esc(d.active_ingredient)}">
+    <label>الشركة</label><input id="dm" value="${esc(d.manufacturer)}">
+    <label>الباركود</label><input id="dbc" value="${esc(d.barcode || '')}">
+    <div class="inline"><div><label>سعر البيع</label><input id="dp" type="number" step="0.01" value="${money(d.price)}"></div>
+      <div><label>الحد الأدنى</label><input id="dms" type="number" value="${d.min_stock}"></div>
+      <div><label>شرائط في العلبة</label><input id="dsp" type="number" value="${d.strips_per_box ?? ''}"></div></div>
+    <div class="row" style="margin-top:12px"><button class="b pri" id="dGo">حفظ</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('dGo').onclick = () => run(async () => {
+    await api('drug_save', {
+      id: id || 0, name_en: $('dn1').value, name_ar: $('dn2').value, active_ingredient: $('dai').value,
+      manufacturer: $('dm').value, barcode: $('dbc').value, price: $('dp').value, min_stock: $('dms').value,
+      strips_per_box: $('dsp').value,
+    });
+    closeModal(); toast('تم الحفظ', 'ok'); drugsView();
+  });
+}
+
+/* ------------------------------------------------------------------- users */
+
+async function usersView() {
+  const r = await run(() => api('users'));
+  if (!r) return;
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">المستخدمين</h2><span class="spacer"></span><button class="b pri" onclick="userForm()">+ مستخدم</button></div>
+      <table style="margin-top:10px"><thead><tr><th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>الحالة</th><th></th></tr></thead><tbody>
+        ${r.rows.map((u) => `<tr><td>${esc(u.username)}</td><td>${esc(u.full_name)}</td><td>${ROLES[u.role] || u.role}</td>
+          <td>${u.active ? '<span class="chip ok">مفعّل</span>' : '<span class="chip">موقوف</span>'}</td>
+          <td><button class="sm" onclick="userForm(${u.id})">تعديل</button></td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
+}
+
+async function userForm(id) {
+  const rows = (await api('users')).rows;
+  const u = id ? rows.find((x) => x.id === id) : { username: '', full_name: '', role: 'cashier', active: 1 };
+  modal(`<h3 style="margin-top:0">${id ? 'تعديل مستخدم' : 'مستخدم جديد'}</h3>
+    <label>اسم المستخدم</label><input id="uu" value="${esc(u.username)}">
+    <label>الاسم الكامل</label><input id="uf" value="${esc(u.full_name)}">
+    <label>الدور</label><select id="ur">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <label>كلمة المرور ${id ? '(اتركها فارغة لعدم التغيير)' : ''}</label><input id="up" type="password" autocomplete="new-password">
+    ${id ? `<label><input type="checkbox" id="ua" ${u.active ? 'checked' : ''} style="width:auto"> مفعّل</label>` : ''}
+    <div class="row" style="margin-top:12px"><button class="b pri" id="uGo">حفظ</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('uGo').onclick = () => run(async () => {
+    await api('user_save', {
+      id: id || 0, username: $('uu').value, full_name: $('uf').value, role: $('ur').value,
+      password: $('up').value, active: id ? ($('ua').checked ? 1 : 0) : 1,
+    });
+    closeModal(); toast('تم الحفظ', 'ok'); usersView();
+  });
+}
+
+/* ---------------------------------------------------------------- settings */
+
+async function settingsView() {
+  const s = await run(() => api('settings'));
+  if (!s) return;
+  $('main').innerHTML = `
+    <div class="card" style="max-width:520px">
+      <h2>الإعدادات</h2>
+      <label>تنبيه الصلاحية قبل (يوم)</label><input id="sed" type="number" min="1" max="730" value="${esc(s.near_expiry_days)}">
+      <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ</button></div>
+    </div>
+    <div class="card" style="max-width:720px">
+      <h2>مسح الباركود بالموبايل</h2>
+      <div id="phonebox" class="muted small">...</div>
+    </div>
+    <div class="card" style="max-width:720px">
+      <h2>استيراد مخزون افتتاحي من Excel</h2>
+      <div class="muted small">ضع الملف على جهاز الصيدلية ثم اكتب مساره هنا. المعاينة بتكتب تقرير بالصفوف اللي محتاجة مراجعة من غير ما تستورد حاجة.</div>
+      <label>مسار الملف</label><input id="impf" placeholder="/path/to/stock.xlsx">
+      <div class="row" style="margin-top:12px"><button class="b" id="impPrev">معاينة</button><button class="b pri" id="impGo">استيراد</button></div>
+      <div id="impout" style="margin-top:10px"></div>
+    </div>`;
+  $('sGo').onclick = () => run(async () => { await api('settings_save', { near_expiry_days: $('sed').value }); toast('تم الحفظ', 'ok'); });
+  api('phone_info').then((p) => {
+    const box = $('phonebox');
+    if (!box) return;
+    if (!p.url) {
+      box.innerHTML = `عشان تستخدم كاميرا التليفون في قراءة الباركود، شغّل البرنامج بالأمر:
+        <code>php artisan pharmacy:serve --phone</code><br>وبعدين افتح الرابط اللي هيظهر على التليفون (نفس شبكة الواي فاي).`;
+      return;
+    }
+    box.innerHTML = `<div class="row" style="align-items:flex-start;gap:14px">
+      <div id="qr" style="background:#fff;padding:6px;border:1px solid var(--line);border-radius:8px"></div>
+      <div>
+        <div>افتح الرابط ده على التليفون (نفس شبكة الواي فاي):</div>
+        <div style="font-size:16px;font-weight:700;direction:ltr;margin:4px 0">${esc(p.url)}</div>
+        <div>${p.alive ? '<span class="chip ok">السيرفر شغال</span>' : '<span class="chip warn">السيرفر مش شغال دلوقتي، شغّله بالأمر pharmacy:serve --phone</span>'}</div>
+        <div style="margin-top:6px">المتصفح هيحذّر من الشهادة: Advanced / متقدم ← المتابعة. ده طبيعي.</div>
+      </div></div>`;
+    try { new QRCode($('qr'), { text: p.url, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.M }); } catch (e) {}
+  }).catch(() => {});
+  $('impPrev').onclick = () => run(async () => {
+    const r = await api('import_preview', { file: $('impf').value.trim() });
+    $('impout').innerHTML = `<div class="chip">صفوف: ${r.rows}</div> <div class="chip ok">متطابق: ${r.matched}</div>
+      <div class="chip warn">مراجعة: ${r.review}</div> <div class="chip bad">غير موجود: ${r.unmatched}</div>
+      <div class="small muted" style="margin-top:6px">التقرير: ${esc(r.report)}</div>`;
+  });
+  $('impGo').onclick = () => run(async () => {
+    const r = await api('import_commit', { file: $('impf').value.trim() });
+    toast('تم استيراد ' + r.imported + ' صنف', 'ok');
+    $('impout').innerHTML = `<div class="chip ok">تم الاستيراد ${r.imported} · إجمالي ${money(r.total)}</div>`;
+  });
+}
+
+/* -------------------------------------------------------------------- boot */
+
+async function boot() {
+  const me = await fetch('/api/me', { headers: { 'Accept': 'application/json' } });
+  if (me.ok) {
+    const j = await me.json();
+    S.user = j.user; S.settings = j.settings || {};
+    shell();
+  } else {
+    loginView();
+  }
+}
+
+boot();

@@ -1,0 +1,763 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The pharmacy's rules and data access. Same shape as the POS service: plain SQL, one method per
+ * action the API exposes, and every rule that protects stock or money lives here rather than in a
+ * controller.
+ *
+ * Money is integer piasters. Quantities are whole units. Timestamps are local wall-clock strings
+ * in the app timezone (Africa/Cairo), so a day report is a date prefix.
+ */
+class Pharmacy
+{
+    /** permission => roles allowed */
+    public const PERMS = [
+        'sell' => ['admin', 'pharmacist', 'cashier'],
+        'return_customer' => ['admin', 'pharmacist', 'cashier'],
+        'return_supplier' => ['admin', 'pharmacist'],
+        'purchase' => ['admin', 'pharmacist'],
+        'drugs_edit' => ['admin', 'pharmacist'],
+        'adjust' => ['admin', 'pharmacist'],
+        'reports' => ['admin', 'pharmacist'],
+        'users' => ['admin'],
+    ];
+
+    public const ROLES = ['admin', 'pharmacist', 'cashier'];
+
+    public const MOVEMENT_TYPES = ['purchase', 'sale', 'customer_return', 'supplier_return', 'adjustment'];
+
+    public static function now(): string
+    {
+        return now()->format('Y-m-d H:i:s');
+    }
+
+    public static function today(): string
+    {
+        return now()->format('Y-m-d');
+    }
+
+    /** Decimal text ("12.5", "1,250.00") into integer piasters, without ever touching a float. */
+    public static function money($value): int
+    {
+        if (is_int($value)) {
+            $text = (string) $value;
+        } elseif (is_float($value)) {
+            $text = number_format($value, 2, '.', '');
+        } else {
+            $text = trim((string) $value);
+        }
+        if ($text === '') return 0;
+        $text = str_replace([',', ' ', '٫'], ['', '', '.'], $text);
+        if (!preg_match('/^(-)?(\d+)(?:\.(\d{1,9}))?$/', $text, $m)) {
+            throw new PharmacyException('Not a valid amount: ' . $value, 422);
+        }
+        $sign = ($m[1] ?? '') === '-' ? -1 : 1;
+        $frac = (int) substr(str_pad($m[3] ?? '', 2, '0'), 0, 2);
+
+        return $sign * ((int) $m[2] * 100 + $frac);
+    }
+
+    public function settings(): array
+    {
+        $out = ['near_expiry_days' => '90'];
+        foreach (DB::select('SELECT key, value FROM ph_settings') as $r) {
+            $out[$r->key] = (string) $r->value;
+        }
+
+        return $out;
+    }
+
+    public function settingsSave(array $b): array
+    {
+        if (array_key_exists('near_expiry_days', $b)) {
+            $d = (int) $b['near_expiry_days'];
+            if ($d < 1 || $d > 730) throw new PharmacyException('near_expiry_days must be 1..730', 422);
+            DB::update('UPDATE ph_settings SET value=? WHERE key=?', [(string) $d, 'near_expiry_days']);
+        }
+
+        return $this->settings();
+    }
+
+    public function can(array $user, string $perm): bool
+    {
+        return in_array($user['role'], self::PERMS[$perm] ?? [], true);
+    }
+
+    // ---------------------------------------------------------------- users
+
+    public function authenticate(string $username, string $password): ?array
+    {
+        if ($username === '' || $password === '') return null;
+        $u = DB::selectOne('SELECT * FROM ph_users WHERE username=? AND active=1', [$username]);
+        if (!$u || !password_verify($password, $u->password_hash)) return null;
+
+        return (array) $u;
+    }
+
+    public function publicUser(array $u): array
+    {
+        return ['id' => (int) $u['id'], 'username' => $u['username'], 'full_name' => $u['full_name'], 'role' => $u['role']];
+    }
+
+    public function users(): array
+    {
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'username' => $r->username, 'full_name' => $r->full_name,
+            'role' => $r->role, 'active' => (int) $r->active, 'at' => $r->at], DB::select('SELECT * FROM ph_users ORDER BY id'));
+    }
+
+    public function userSave(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $username = trim((string) ($b['username'] ?? ''));
+        $role = (string) ($b['role'] ?? '');
+        $fullName = trim((string) ($b['full_name'] ?? ''));
+        $password = (string) ($b['password'] ?? '');
+        $active = array_key_exists('active', $b) ? ((int) $b['active'] ? 1 : 0) : 1;
+        if (!in_array($role, self::ROLES, true)) throw new PharmacyException('Unknown role', 422);
+
+        if ($id) {
+            $u = DB::selectOne('SELECT * FROM ph_users WHERE id=?', [$id]);
+            if (!$u) throw new PharmacyException('User not found', 404);
+            if ($username === '') throw new PharmacyException('Username is required', 422);
+            $other = DB::selectOne('SELECT id FROM ph_users WHERE username=? AND id<>?', [$username, $id]);
+            if ($other) throw new PharmacyException('Username already exists', 409);
+            if ($u->role === 'admin' && $role !== 'admin' && $this->activeAdmins() <= 1) {
+                throw new PharmacyException('This is the last active admin: make another admin first', 409);
+            }
+            DB::update('UPDATE ph_users SET username=?, full_name=?, role=?, active=? WHERE id=?',
+                [$username, $fullName, $role, $active, $id]);
+            if ($password !== '') {
+                $this->setPassword($id, $password);
+            }
+
+            return ['id' => $id];
+        }
+
+        if ($username === '' || mb_strlen($username) < 3) throw new PharmacyException('Username needs at least 3 characters', 422);
+        if (DB::selectOne('SELECT id FROM ph_users WHERE username=?', [$username])) {
+            throw new PharmacyException('Username already exists', 409);
+        }
+        $this->setPassword(0, $password, $username, $fullName, $role);
+
+        return ['id' => (int) DB::getPdo()->lastInsertId()];
+    }
+
+    private function activeAdmins(): int
+    {
+        return (int) DB::selectOne("SELECT COUNT(*) c FROM ph_users WHERE role='admin' AND active=1")->c;
+    }
+
+    public function changePassword(array $me, string $current, string $password): array
+    {
+        $u = DB::selectOne('SELECT * FROM ph_users WHERE id=?', [$me['id']]);
+        if (!$u || !password_verify($current, $u->password_hash)) throw new PharmacyException('Current password is wrong', 422);
+        $this->setPassword((int) $me['id'], $password);
+
+        return ['ok' => true];
+    }
+
+    private function setPassword(int $id, string $password, string $username = '', string $fullName = '', string $role = ''): void
+    {
+        if (mb_strlen($password) < 8) throw new PharmacyException('Password needs at least 8 characters', 422);
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        if ($id) {
+            DB::update('UPDATE ph_users SET password_hash=? WHERE id=?', [$hash, $id]);
+
+            return;
+        }
+        DB::insert('INSERT INTO ph_users(username,full_name,password_hash,role,active,at) VALUES(?,?,?,?,1,?)',
+            [$username, $fullName, $hash, $role, self::now()]);
+    }
+
+    public function createFirstAdmin(string $username, string $password): ?int
+    {
+        if ((int) DB::selectOne('SELECT COUNT(*) c FROM ph_users')->c > 0) return null;
+        $this->setPassword(0, $password, $username, 'Administrator', 'admin');
+
+        return (int) DB::getPdo()->lastInsertId();
+    }
+
+    public function audit(?int $userId, string $action, string $detail = ''): void
+    {
+        DB::insert('INSERT INTO audit_log(at,user_id,action,detail) VALUES(?,?,?,?)',
+            [self::now(), $userId, $action, mb_substr($detail, 0, 255)]);
+    }
+
+    // -------------------------------------------------------------- catalog
+
+    /** Search by name (Arabic or English), active ingredient, or barcode. Falls back to a loose key. */
+    public function search(string $q = '', int $limit = 30, int $offset = 0): array
+    {
+        $limit = max(1, min($limit, 100));
+        $offset = max(0, $offset);
+        $rows = $this->searchRows($q, $limit, $offset, false);
+        if (!$rows && $q !== '') {
+            $rows = $this->searchRows($q, $limit, $offset, true);
+        }
+
+        return $rows;
+    }
+
+    private function searchRows(string $q, int $limit, int $offset, bool $loose): array
+    {
+        $sql = 'SELECT * FROM drugs WHERE active=1';
+        $args = [];
+        $terms = $q === '' ? [] : explode(' ', $loose ? Arabic::skeleton($q) : Arabic::key($q));
+        foreach ($terms as $term) {
+            if ($term === '') continue;
+            $col = $loose ? 'skeleton' : 'search_key';
+            $sql .= " AND ({$col} LIKE ? OR barcode = ?)";
+            $args[] = '%' . $term . '%';
+            $args[] = $term;
+        }
+        $sql .= ' ORDER BY name_en LIMIT ' . $limit . ' OFFSET ' . $offset;
+
+        return array_map([$this, 'drugOut'], DB::select($sql, $args));
+    }
+
+    public function drugOut(object $r): array
+    {
+        return ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            'active_ingredient' => $r->active_ingredient, 'manufacturer' => $r->manufacturer,
+            'barcode' => $r->barcode, 'price' => (int) $r->price_cents, 'min_stock' => (int) $r->min_stock,
+            'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
+            'active' => (int) $r->active];
+    }
+
+    public function drug(int $id): array
+    {
+        $r = DB::selectOne('SELECT * FROM drugs WHERE id=?', [$id]);
+        if (!$r) throw new PharmacyException('Drug not found', 404);
+
+        return $this->drugOut($r);
+    }
+
+    public function drugByBarcode(string $code): array
+    {
+        $r = DB::selectOne('SELECT * FROM drugs WHERE barcode=? AND active=1', [trim($code)]);
+        if (!$r) throw new PharmacyException('No drug with barcode ' . $code, 404);
+
+        return $this->drugOut($r);
+    }
+
+    public function drugSave(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $nameEn = mb_strtoupper(trim((string) ($b['name_en'] ?? '')));
+        if ($nameEn === '') throw new PharmacyException('The drug name is required', 422);
+        $nameAr = trim((string) ($b['name_ar'] ?? ''));
+        $ingredient = trim((string) ($b['active_ingredient'] ?? ''));
+        $manufacturer = trim((string) ($b['manufacturer'] ?? ''));
+        $barcode = trim((string) ($b['barcode'] ?? ''));
+        $barcode = $barcode === '' ? null : $barcode;
+        $price = self::money($b['price'] ?? 0);
+        $minStock = max(0, (int) ($b['min_stock'] ?? 5));
+        $spb = $b['strips_per_box'] ?? null;
+        $spb = ($spb === null || $spb === '') ? null : max(1, (int) $spb);
+        if ($price < 0) throw new PharmacyException('Price cannot be negative', 422);
+
+        if ($barcode !== null) {
+            $other = DB::selectOne('SELECT id, name_en FROM drugs WHERE barcode=? AND id<>?', [$barcode, $id]);
+            if ($other) throw new PharmacyException('This barcode is already linked to: ' . $other->name_en, 409);
+        }
+        $dup = DB::selectOne('SELECT id FROM drugs WHERE name_en=? AND manufacturer=? AND id<>?', [$nameEn, $manufacturer, $id]);
+        if ($dup) throw new PharmacyException('A drug with this name and manufacturer already exists', 409);
+
+        $key = Arabic::searchKey($nameEn, $nameAr, $ingredient, $manufacturer);
+        $skel = Arabic::skeletonKey($nameEn, $nameAr, $ingredient, $manufacturer);
+        if ($id) {
+            $this->drug($id);
+            DB::update('UPDATE drugs SET name_en=?, name_ar=?, active_ingredient=?, manufacturer=?, barcode=?, price_cents=?, min_stock=?, strips_per_box=?, search_key=?, skeleton=? WHERE id=?',
+                [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel, $id]);
+            $this->audit((int) $me['id'], 'drug_edit', $nameEn);
+
+            return ['id' => $id];
+        }
+        DB::insert('INSERT INTO drugs(name_en,name_ar,active_ingredient,manufacturer,barcode,price_cents,min_stock,strips_per_box,active,search_key,skeleton) VALUES(?,?,?,?,?,?,?,?,1,?,?)',
+            [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel]);
+        $newId = (int) DB::getPdo()->lastInsertId();
+        $this->audit((int) $me['id'], 'drug_add', $nameEn);
+
+        return ['id' => $newId];
+    }
+
+    public function drugSetActive(int $id, bool $active, array $me): array
+    {
+        $this->drug($id);
+        DB::update('UPDATE drugs SET active=? WHERE id=?', [$active ? 1 : 0, $id]);
+        $this->audit((int) $me['id'], $active ? 'drug_on' : 'drug_off', (string) $id);
+
+        return ['ok' => true];
+    }
+
+    public function catalogCount(): int
+    {
+        return (int) DB::selectOne('SELECT COUNT(*) c FROM drugs')->c;
+    }
+
+    /** Load data/drug_catalog.csv.gz (or a plain .csv). Safe to re-run: known name+manufacturer is skipped. */
+    public function importCatalog(string $path): int
+    {
+        $open = str_ends_with($path, '.gz') ? gzopen($path, 'r') : fopen($path, 'r');
+        if (!$open) throw new PharmacyException('Cannot open the catalog file: ' . $path, 422);
+        $head = str_ends_with($path, '.gz') ? gzgets($open) : fgets($open);
+        $header = str_getcsv(trim((string) $head));
+        $at = array_flip($header);
+        $added = 0;
+        $seen = [];
+        foreach (DB::select('SELECT name_en, manufacturer FROM drugs') as $r) {
+            $seen[$r->name_en . "\u{1}" . $r->manufacturer] = true;
+        }
+        $batch = [];
+        while (($line = str_ends_with($path, '.gz') ? gzgets($open) : fgets($open)) !== false) {
+            if (trim($line) === '') continue;
+            $row = str_getcsv(trim($line));
+            $nameEn = mb_strtoupper(trim((string) ($row[$at['name_en']] ?? '')));
+            if ($nameEn === '') continue;
+            $manufacturer = trim((string) ($row[$at['manufacturer']] ?? ''));
+            $key = $nameEn . "\u{1}" . $manufacturer;
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $nameAr = trim((string) ($row[$at['name_ar']] ?? ''));
+            $ingredient = trim((string) ($row[$at['active_ingredient']] ?? ''));
+            $price = self::money(preg_replace('/[^0-9.]/', '', (string) ($row[$at['price']] ?? '0')) ?: '0');
+            $batch[] = [$nameEn, $nameAr, $ingredient, $manufacturer, max(0, $price),
+                Arabic::searchKey($nameEn, $nameAr, $ingredient, $manufacturer),
+                Arabic::skeletonKey($nameEn, $nameAr, $ingredient, $manufacturer)];
+            $added++;
+            if (count($batch) >= 500) {
+                $this->insertCatalogBatch($batch);
+                $batch = [];
+            }
+        }
+        if ($batch) $this->insertCatalogBatch($batch);
+        str_ends_with($path, '.gz') ? gzclose($open) : fclose($open);
+
+        return $added;
+    }
+
+    private function insertCatalogBatch(array $rows): void
+    {
+        DB::transaction(function () use ($rows) {
+            foreach ($rows as $r) {
+                DB::insert('INSERT INTO drugs(name_en,name_ar,active_ingredient,manufacturer,price_cents,active,search_key,skeleton) VALUES(?,?,?,?,?,1,?,?)', $r);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ purchases
+
+    public function purchaseSave(array $b, array $me): array
+    {
+        $supplierName = trim((string) ($b['supplier'] ?? ''));
+        if ($supplierName === '') throw new PharmacyException('Supplier name is required', 422);
+        $lines = $b['lines'] ?? [];
+        if (!is_array($lines) || !$lines) throw new PharmacyException('Invoice needs at least one line', 422);
+        $invoiceNo = trim((string) ($b['supplier_invoice_no'] ?? ''));
+        $invoiceDate = trim((string) ($b['invoice_date'] ?? '')) ?: self::today();
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invoiceDate)) throw new PharmacyException('Invoice date must be YYYY-MM-DD', 422);
+
+        return DB::transaction(function () use ($supplierName, $lines, $invoiceNo, $invoiceDate, $me) {
+            $sup = DB::selectOne('SELECT * FROM suppliers WHERE name=?', [$supplierName]);
+            $supplierId = $sup ? (int) $sup->id : (function () use ($supplierName) {
+                DB::insert('INSERT INTO suppliers(name,phone) VALUES(?,?)', [$supplierName, '']);
+
+                return (int) DB::getPdo()->lastInsertId();
+            })();
+            $ref = $this->nextRef('P');
+            DB::insert('INSERT INTO purchases(ref,supplier_id,supplier_invoice_no,invoice_date,total_cents,created_by,at) VALUES(?,?,?,?,0,?,?)',
+                [$ref, $supplierId, $invoiceNo, $invoiceDate, (int) $me['id'], self::now()]);
+            $purchaseId = (int) DB::getPdo()->lastInsertId();
+            $total = 0;
+            foreach ($lines as $ln) {
+                $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
+                $qty = (int) ($ln['qty'] ?? 0);
+                $cost = self::money($ln['cost'] ?? 0);
+                if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+                if ($cost <= 0) throw new PharmacyException('Cost must be positive', 422);
+                $expiry = self::expiry((string) ($ln['expiry'] ?? ''));
+                $batchNo = trim((string) ($ln['batch_no'] ?? '')) ?: '-';
+                DB::insert('INSERT INTO batches(drug_id,batch_no,expiry,qty_on_hand,cost_cents) VALUES(?,?,?,?,?)',
+                    [$drug['id'], $batchNo, $expiry, $qty, $cost]);
+                $batchId = (int) DB::getPdo()->lastInsertId();
+                if (isset($ln['sell_price']) && $ln['sell_price'] !== '' && $ln['sell_price'] !== null) {
+                    DB::update('UPDATE drugs SET price_cents=? WHERE id=?', [self::money($ln['sell_price']), $drug['id']]);
+                }
+                $this->move('purchase', $drug['id'], $batchId, $qty, 0, $cost, $invoiceNo !== '' ? $invoiceNo : $ref,
+                    $supplierName, '', $purchaseId, null, null, (int) $me['id']);
+                $total += $cost * $qty;
+            }
+            DB::update('UPDATE purchases SET total_cents=? WHERE id=?', [$total, $purchaseId]);
+            $this->audit((int) $me['id'], 'purchase', $ref . ' ' . $supplierName);
+
+            return ['id' => $purchaseId, 'ref' => $ref, 'total' => $total];
+        });
+    }
+
+    public function purchases(int $limit = 50): array
+    {
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'supplier' => $r->supplier,
+            'supplier_invoice_no' => $r->supplier_invoice_no, 'invoice_date' => $r->invoice_date,
+            'total' => (int) $r->total_cents, 'at' => $r->at],
+            DB::select('SELECT p.*, s.name supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.id DESC LIMIT ' . max(1, min($limit, 200))));
+    }
+
+    /** "YYYY-MM" or "YYYY-MM-DD" into the last day of that month (a drug expires through its printed month). */
+    public static function expiry(string $text): string
+    {
+        $text = trim($text);
+        if (!preg_match('/^(\d{4})-(\d{2})(?:-(\d{2}))?$/', $text, $m)) {
+            throw new PharmacyException('Expiry must look like YYYY-MM', 422);
+        }
+        $year = (int) $m[1];
+        $month = (int) $m[2];
+        if ($month < 1 || $month > 12) throw new PharmacyException('Expiry month must be 01..12', 422);
+
+        return sprintf('%04d-%02d-%02d', $year, $month, (int) date('t', mktime(0, 0, 0, $month, 1, $year)));
+    }
+
+    // ---------------------------------------------------------------- sales
+
+    public function saleSave(array $b, array $me): array
+    {
+        $lines = $b['lines'] ?? [];
+        if (!is_array($lines) || !$lines) throw new PharmacyException('Invoice needs at least one line', 422);
+        $discountBp = (int) round((float) ($b['discount_pct'] ?? 0) * 100);
+        if ($discountBp < 0 || $discountBp > 10000) throw new PharmacyException('Discount must be between 0 and 100', 422);
+        $customer = trim((string) ($b['customer'] ?? ''));
+        $today = self::today();
+
+        return DB::transaction(function () use ($lines, $discountBp, $customer, $me, $today) {
+            $ref = $this->nextRef('S');
+            DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
+                [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
+            $saleId = (int) DB::getPdo()->lastInsertId();
+
+            // total wanted per drug, so two lines of the same drug cannot oversell together
+            $wanted = [];
+            foreach ($lines as $ln) {
+                $wanted[(int) $ln['drug_id']] = ($wanted[(int) $ln['drug_id']] ?? 0) + (int) ($ln['qty'] ?? 0);
+            }
+            $pool = [];
+            foreach ($wanted as $drugId => $qty) {
+                if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+                $rows = DB::select('SELECT id, expiry, qty_on_hand FROM batches WHERE drug_id=? AND qty_on_hand>0 ORDER BY expiry, id', [$drugId]);
+                $pool[$drugId] = array_map(fn ($r) => ['batch_id' => (int) $r->id, 'expiry' => $r->expiry, 'qty' => (int) $r->qty_on_hand], $rows);
+                // check the whole drug first, on a copy, so the real pool is untouched for the lines
+                $probe = $pool[$drugId];
+                $this->allocate($probe, $qty, $today, $drugId);
+            }
+
+            $gross = 0;
+            $net = 0;
+            $keep = 10000 - $discountBp;   // per-unit price is discounted, totals are the sum of line amounts
+            foreach ($lines as $ln) {
+                $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
+                $qty = (int) ($ln['qty'] ?? 0);
+                $price = (isset($ln['unit_price']) && $ln['unit_price'] !== '' && $ln['unit_price'] !== null)
+                    ? self::money($ln['unit_price']) : $drug['price'];
+                if ($price < 0) throw new PharmacyException('Price cannot be negative', 422);
+                $netUnit = intdiv($price * $keep + 5000, 10000);
+                foreach ($this->allocate($pool[$drug['id']], $qty, $today, $drug['id']) as [$batchId, $take]) {
+                    $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
+                    DB::update('UPDATE batches SET qty_on_hand=qty_on_hand-? WHERE id=?', [$take, $batchId]);
+                    $this->move('sale', $drug['id'], $batchId, -$take, $netUnit, (int) $batch->cost_cents, $ref,
+                        $customer, '', null, $saleId, null, (int) $me['id']);
+                }
+                $gross += $price * $qty;
+                $net += $netUnit * $qty;
+            }
+            DB::update('UPDATE sales SET gross_cents=?, net_cents=? WHERE id=?', [$gross, $net, $saleId]);
+            $this->audit((int) $me['id'], 'sale', $ref . ' ' . $net / 100);
+
+            return $this->saleGet($saleId);
+        });
+    }
+
+    /**
+     * First-expired-first-out. Expired batches are never sold and nothing is ever oversold.
+     * Returns [[batch_id, qty], ...] and takes the quantities out of $pool.
+     */
+    private function allocate(array &$pool, int $qty, string $today, int $drugId): array
+    {
+        if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+        $sellable = array_values(array_filter($pool, fn ($b) => $b['qty'] > 0 && $b['expiry'] >= $today));
+        $available = array_sum(array_column($sellable, 'qty'));
+        if ($available < $qty) {
+            $name = DB::selectOne('SELECT name_en FROM drugs WHERE id=?', [$drugId])->name_en ?? ('#' . $drugId);
+            throw new PharmacyException(sprintf('Only %d sellable units of %s available, %d requested', $available, $name, $qty), 409);
+        }
+        $out = [];
+        $need = $qty;
+        foreach ($pool as $i => $b) {
+            if ($need === 0) break;
+            if ($b['qty'] <= 0 || $b['expiry'] < $today) continue;
+            $take = min($need, $b['qty']);
+            $out[] = [$b['batch_id'], $take];
+            $pool[$i]['qty'] -= $take;
+            $need -= $take;
+        }
+
+        return $out;
+    }
+
+    public function saleGet(int $id): array
+    {
+        $s = DB::selectOne('SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE s.id=?', [$id]);
+        if (!$s) throw new PharmacyException('Sale not found', 404);
+        $lines = array_map(fn ($m) => $this->movementOut($m),
+            DB::select('SELECT m.*, d.name_en, d.name_ar, b.expiry, b.batch_no FROM stock_movements m
+                        LEFT JOIN drugs d ON d.id=m.drug_id LEFT JOIN batches b ON b.id=m.batch_id
+                        WHERE m.sale_id=? ORDER BY m.id', [$id]));
+        $returned = [];
+        foreach ($lines as $l) {
+            $returned[$l['id']] = $this->returnableQty($l['id']);
+        }
+
+        return ['id' => (int) $s->id, 'ref' => $s->ref, 'customer' => $s->customer,
+            'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
+            'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned];
+    }
+
+    public function sales(int $limit = 50, string $q = ''): array
+    {
+        $sql = 'SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE 1=1';
+        $args = [];
+        if (trim($q) !== '') {
+            $sql .= ' AND (s.ref LIKE ? OR s.customer LIKE ?)';
+            $args[] = '%' . trim($q) . '%';
+            $args[] = '%' . trim($q) . '%';
+        }
+        $sql .= ' ORDER BY s.id DESC LIMIT ' . max(1, min($limit, 200));
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'customer' => $r->customer,
+            'gross' => (int) $r->gross_cents, 'net' => (int) $r->net_cents, 'at' => $r->at, 'cashier' => $r->cashier],
+            DB::select($sql, $args));
+    }
+
+    public function movementOut(object $m): array
+    {
+        return ['id' => (int) $m->id, 'at' => $m->at, 'type' => $m->type, 'drug_id' => (int) $m->drug_id,
+            'batch_id' => (int) $m->batch_id, 'qty' => (int) $m->qty,
+            'unit_price' => (int) $m->unit_price_cents, 'unit_cost' => (int) $m->unit_cost_cents,
+            'ref' => $m->ref, 'party' => $m->party, 'note' => $m->note,
+            'sale_id' => $m->sale_id === null ? null : (int) $m->sale_id,
+            'returns_movement_id' => $m->returns_movement_id === null ? null : (int) $m->returns_movement_id,
+            'name_en' => $m->name_en ?? null, 'name_ar' => $m->name_ar ?? null,
+            'expiry' => $m->expiry ?? null, 'batch_no' => $m->batch_no ?? null];
+    }
+
+    private function move(string $type, int $drugId, int $batchId, int $qty, int $unitPrice, int $unitCost,
+                         string $ref, string $party, string $note, ?int $purchaseId, ?int $saleId,
+                         ?int $returnsId, int $userId): int
+    {
+        if ($qty === 0) throw new PharmacyException('A stock movement cannot be zero', 422);
+        DB::insert('INSERT INTO stock_movements(at,type,drug_id,batch_id,qty,unit_price_cents,unit_cost_cents,ref,party,note,purchase_id,sale_id,returns_movement_id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId]);
+
+        return (int) DB::getPdo()->lastInsertId();
+    }
+
+    // -------------------------------------------------------------- returns
+
+    /** How many units of a sold line can still come back. */
+    public function returnableQty(int $saleMovementId): int
+    {
+        $m = DB::selectOne("SELECT * FROM stock_movements WHERE id=? AND type='sale'", [$saleMovementId]);
+        if (!$m) return 0;
+        $done = (int) DB::selectOne('SELECT COALESCE(SUM(qty),0) s FROM stock_movements WHERE returns_movement_id=?', [$saleMovementId])->s;
+
+        return -((int) $m->qty) - $done;
+    }
+
+    public function customerReturn(array $b, array $me): array
+    {
+        $moveId = (int) ($b['sale_movement_id'] ?? 0);
+        $qty = (int) ($b['qty'] ?? 0);
+
+        return DB::transaction(function () use ($moveId, $qty, $me) {
+            $orig = DB::selectOne("SELECT * FROM stock_movements WHERE id=? AND type='sale'", [$moveId]);
+            if (!$orig) throw new PharmacyException('Sale line not found', 404);
+            $left = $this->returnableQty($moveId);
+            if ($qty <= 0 || $qty > $left) throw new PharmacyException('Return quantity is more than what was sold and not yet returned', 422);
+            DB::update('UPDATE batches SET qty_on_hand=qty_on_hand+? WHERE id=?', [$qty, (int) $orig->batch_id]);
+            $ref = $this->nextRef('R') . ' / ' . $orig->ref;
+            $id = $this->move('customer_return', (int) $orig->drug_id, (int) $orig->batch_id, $qty,
+                (int) $orig->unit_price_cents, (int) $orig->unit_cost_cents, $ref, $orig->party, '',
+                null, $orig->sale_id === null ? null : (int) $orig->sale_id, $moveId, (int) $me['id']);
+            $this->audit((int) $me['id'], 'customer_return', $ref . ' x' . $qty);
+
+            return ['id' => $id, 'ref' => $ref, 'qty' => $qty];
+        });
+    }
+
+    public function supplierReturn(array $b, array $me): array
+    {
+        $batchId = (int) ($b['batch_id'] ?? 0);
+        $qty = (int) ($b['qty'] ?? 0);
+        $supplier = trim((string) ($b['supplier'] ?? ''));
+        $note = trim((string) ($b['note'] ?? ''));
+
+        return DB::transaction(function () use ($batchId, $qty, $supplier, $note, $me) {
+            $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
+            if (!$batch) throw new PharmacyException('Batch not found', 404);
+            if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+            if ($qty > (int) $batch->qty_on_hand) throw new PharmacyException('Batch has only ' . $batch->qty_on_hand . ' units', 409);
+            DB::update('UPDATE batches SET qty_on_hand=qty_on_hand-? WHERE id=?', [$qty, $batchId]);
+            $ref = $this->nextRef('R');
+            $id = $this->move('supplier_return', (int) $batch->drug_id, $batchId, -$qty, 0,
+                (int) $batch->cost_cents, $ref, $supplier, $note, null, null, null, (int) $me['id']);
+            $this->audit((int) $me['id'], 'supplier_return', $ref . ' x' . $qty);
+
+            return ['id' => $id, 'ref' => $ref, 'qty' => $qty];
+        });
+    }
+
+    // ---------------------------------------------------------------- stock
+
+    public function stock(string $q = '', int $limit = 100, int $offset = 0): array
+    {
+        $limit = max(1, min($limit, 500));
+        $offset = max(0, $offset);
+        $sql = 'SELECT d.id, d.name_en, d.name_ar, d.min_stock, d.strips_per_box, d.price_cents,
+                       COALESCE(SUM(b.qty_on_hand),0) qty,
+                       MIN(CASE WHEN b.qty_on_hand>0 THEN b.expiry END) next_expiry,
+                       COALESCE(SUM(b.qty_on_hand*b.cost_cents),0) cost_value
+                FROM drugs d JOIN batches b ON b.drug_id=d.id WHERE 1=1';
+        $args = [];
+        foreach (array_filter(explode(' ', Arabic::key($q))) as $term) {
+            $sql .= ' AND (d.search_key LIKE ? OR d.skeleton LIKE ?)';
+            $args[] = '%' . $term . '%';
+            $args[] = '%' . $term . '%';
+        }
+        $sql .= ' GROUP BY d.id ORDER BY d.name_en LIMIT ' . $limit . ' OFFSET ' . $offset;
+        $today = self::today();
+        $soon = date('Y-m-d', strtotime($today . ' +90 days'));
+        $rows = DB::select($sql, $args);
+
+        return array_map(fn ($r) => ['drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+                'price' => (int) $r->price_cents, 'min_stock' => (int) $r->min_stock,
+                'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box],
+            'qty' => (int) $r->qty, 'next_expiry' => $r->next_expiry, 'cost_value' => (int) $r->cost_value,
+            'low' => (int) $r->qty <= (int) $r->min_stock,
+            'expired_or_near' => $r->next_expiry !== null && $r->next_expiry <= $soon], $rows);
+    }
+
+    public function batches(int $drugId): array
+    {
+        $this->drug($drugId);
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id, 'batch_no' => $r->batch_no,
+            'expiry' => $r->expiry, 'qty_on_hand' => (int) $r->qty_on_hand, 'cost_price' => (int) $r->cost_cents,
+            'expired' => $r->expiry < self::today()],
+            DB::select('SELECT * FROM batches WHERE drug_id=? ORDER BY expiry, id', [$drugId]));
+    }
+
+    public function movements(int $drugId): array
+    {
+        $this->drug($drugId);
+
+        return array_map([$this, 'movementOut'], DB::select(
+            'SELECT m.*, d.name_en, d.name_ar, b.expiry, b.batch_no FROM stock_movements m
+             LEFT JOIN drugs d ON d.id=m.drug_id LEFT JOIN batches b ON b.id=m.batch_id
+             WHERE m.drug_id=? ORDER BY m.id DESC LIMIT 200', [$drugId]));
+    }
+
+    public function adjust(array $b, array $me): array
+    {
+        $batchId = (int) ($b['batch_id'] ?? 0);
+        $newQty = (int) ($b['new_qty'] ?? 0);
+        $reason = trim((string) ($b['reason'] ?? ''));
+        if ($newQty < 0) throw new PharmacyException('New quantity must be 0 or more', 422);
+        if ($reason === '') throw new PharmacyException('A reason is required for a stock adjustment', 422);
+
+        return DB::transaction(function () use ($batchId, $newQty, $reason, $me) {
+            $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
+            if (!$batch) throw new PharmacyException('Batch not found', 404);
+            $diff = $newQty - (int) $batch->qty_on_hand;
+            if ($diff === 0) return ['id' => null, 'changed' => 0];
+            DB::update('UPDATE batches SET qty_on_hand=? WHERE id=?', [$newQty, $batchId]);
+            $id = $this->move('adjustment', (int) $batch->drug_id, $batchId, $diff, 0, (int) $batch->cost_cents,
+                'ADJ', '', $reason, null, null, null, (int) $me['id']);
+            $this->audit((int) $me['id'], 'adjust', $reason . ' ' . $diff);
+
+            return ['id' => $id, 'changed' => $diff];
+        });
+    }
+
+    public function alerts(?int $days = null): array
+    {
+        $days = $days ?: (int) ($this->settings()['near_expiry_days'] ?? 90);
+        $today = self::today();
+        $limit = date('Y-m-d', strtotime($today . ' +' . $days . ' days'));
+        $batch = fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id, 'batch_no' => $r->batch_no,
+            'expiry' => $r->expiry, 'qty_on_hand' => (int) $r->qty_on_hand, 'cost_price' => (int) $r->cost_cents,
+            'name_en' => $r->name_en, 'name_ar' => $r->name_ar];
+        $sel = 'SELECT b.*, d.name_en, d.name_ar FROM batches b JOIN drugs d ON d.id=b.drug_id WHERE b.qty_on_hand>0';
+        $expired = array_map($batch, DB::select($sel . ' AND b.expiry < ? ORDER BY b.expiry', [$today]));
+        $soon = array_map($batch, DB::select($sel . ' AND b.expiry >= ? AND b.expiry <= ? ORDER BY b.expiry', [$today, $limit]));
+        $low = array_map(fn ($r) => ['drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            'min_stock' => (int) $r->min_stock], 'qty' => (int) $r->qty],
+            DB::select('SELECT d.id, d.name_en, d.name_ar, d.min_stock, COALESCE(SUM(b.qty_on_hand),0) qty
+                        FROM drugs d JOIN batches b ON b.drug_id=d.id
+                        WHERE d.id IN (SELECT DISTINCT drug_id FROM stock_movements)
+                        GROUP BY d.id HAVING COALESCE(SUM(b.qty_on_hand),0) <= d.min_stock
+                        ORDER BY qty, d.name_en'));
+
+        return ['expired' => $expired, 'near_expiry' => $soon, 'low_stock' => $low, 'days' => $days];
+    }
+
+    public function daily(?string $day = null): array
+    {
+        $day = $day ?: self::today();
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) throw new PharmacyException('Date must be YYYY-MM-DD', 422);
+        $rows = DB::select("SELECT m.*, d.name_en FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
+                            WHERE substr(m.at,1,10)=? AND m.type IN ('sale','customer_return') ORDER BY m.id", [$day]);
+        $revenue = 0;
+        $cost = 0;
+        $invoices = [];
+        $items = 0;
+        foreach ($rows as $m) {
+            $revenue += -(int) $m->qty * (int) $m->unit_price_cents;
+            $cost += -(int) $m->qty * (int) $m->unit_cost_cents;
+            if ($m->type === 'sale') {
+                $invoices[(int) $m->sale_id] = true;
+                $items += -(int) $m->qty;
+            }
+        }
+
+        return ['date' => $day, 'revenue' => $revenue, 'cost' => $cost, 'profit' => $revenue - $cost,
+            'invoices' => count($invoices), 'units' => $items];
+    }
+
+    /** The home screen: today's numbers plus what needs attention now. */
+    public function dashboard(): array
+    {
+        $d = $this->daily();
+        $a = $this->alerts();
+        $recent = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'customer' => $r->customer,
+            'net' => (int) $r->net_cents, 'at' => $r->at],
+            DB::select('SELECT * FROM sales ORDER BY id DESC LIMIT 8'));
+
+        return ['today' => $d, 'counts' => ['expired' => count($a['expired']), 'near_expiry' => count($a['near_expiry']),
+            'low_stock' => count($a['low_stock'])], 'recent' => $recent,
+            'drugs' => $this->catalogCount(), 'settings' => $this->settings()];
+    }
+
+    public function nextRef(string $prefix): string
+    {
+        $row = DB::selectOne('SELECT value FROM ph_counters WHERE name=?', [$prefix]);
+        if (!$row) {
+            DB::insert('INSERT INTO ph_counters(name,value) VALUES(?,1)', [$prefix]);
+
+            return sprintf('%s-%04d', $prefix, 1);
+        }
+        DB::update('UPDATE ph_counters SET value=value+1 WHERE name=?', [$prefix]);
+
+        return sprintf('%s-%04d', $prefix, (int) $row->value + 1);
+    }
+}
