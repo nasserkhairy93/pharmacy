@@ -8,3 +8,4 @@ PyJWT>=2.8
 python-multipart>=0.0.9
 cryptography>=42
 qrcode>=7.4
+tzdata>=2024.1
