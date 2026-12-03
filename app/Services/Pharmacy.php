@@ -151,7 +151,8 @@ class Pharmacy
     /** Remove every money figure a cashier is not allowed to see. */
     public static function withoutCost(array $row): array
     {
-        unset($row['unit_cost'], $row['cost_price'], $row['cost_value'], $row['cost'], $row['profit']);
+        unset($row['unit_cost'], $row['cost_price'], $row['cost_value'], $row['cost'], $row['profit'],
+            $row['margin_pct'], $row['profit_cents'], $row['cost_cents']);
 
         return $row;
     }
@@ -840,6 +841,141 @@ class Pharmacy
             'invoices' => count($invoices), 'units' => $items];
 
         return $withCost ? $out : self::withoutCost($out);
+    }
+
+    /** "YYYY-MM-DD" and back again, with a default of the month so far and the ends the right way round. */
+    public function period(string $from = '', string $to = ''): array
+    {
+        $today = self::today();
+        $from = trim($from) !== '' ? trim($from) : substr($today, 0, 8) . '01';
+        $to = trim($to) !== '' ? trim($to) : $today;
+        foreach ([$from, $to] as $d) {
+            $ok = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
+            if (!$ok) throw new PharmacyException('Dates must look like YYYY-MM-DD', 422);
+        }
+        if ($from > $to) [$from, $to] = [$to, $from];
+
+        return [$from, $to];
+    }
+
+    /** Money in, money out and what is left, between two moments ("YYYY-MM-DD HH:MM:SS"). */
+    private function totals(string $fromTs, string $toTs): array
+    {
+        $rows = DB::select("SELECT m.*, d.name_en FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
+                            WHERE m.at > ? AND m.at <= ? AND m.type IN ('sale','customer_return') ORDER BY m.id",
+            [$fromTs, $toTs]);
+        $revenue = 0;
+        $cost = 0;
+        $returns = 0;
+        $units = 0;
+        $saleIds = [];
+        $days = [];
+        foreach ($rows as $m) {
+            $day = substr($m->at, 0, 10);
+            $days[$day] = $days[$day] ?? ['date' => $day, 'revenue' => 0, 'invoices' => 0, 'units' => 0];
+            if ($m->type === 'sale') {
+                $revenue += -(int) $m->qty * (int) $m->unit_price_cents;
+                $cost += -(int) $m->qty * (int) $m->unit_cost_cents;
+                $units += -(int) $m->qty;
+                $saleIds[(int) $m->sale_id] = true;
+                $days[$day]['revenue'] += -(int) $m->qty * (int) $m->unit_price_cents;
+                $days[$day]['units'] += -(int) $m->qty;
+            } else {
+                $revenue -= (int) $m->qty * (int) $m->unit_price_cents;
+                $cost -= (int) $m->qty * (int) $m->unit_cost_cents;
+                $returns += (int) $m->qty * (int) $m->unit_price_cents;
+                $days[$day]['revenue'] -= (int) $m->qty * (int) $m->unit_price_cents;
+            }
+        }
+        $sales = DB::select('SELECT id, ref, at, gross_cents, net_cents FROM sales WHERE at > ? AND at <= ? ORDER BY id', [$fromTs, $toTs]);
+        $discount = 0;
+        foreach ($sales as $sale) {
+            $discount += (int) $sale->gross_cents - (int) $sale->net_cents;
+            $day = substr($sale->at, 0, 10);
+            if (isset($days[$day])) $days[$day]['invoices']++;
+        }
+        ksort($days);
+
+        return ['revenue' => $revenue, 'cost' => $cost, 'profit' => $revenue - $cost, 'units' => $units,
+            'invoices' => count($sales), 'discount' => $discount, 'returns' => $returns,
+            'days' => array_values($days), 'sales' => $sales];
+    }
+
+    /** A trading period for the reports screen. */
+    public function reportSales(string $from = '', string $to = '', bool $withCost = true): array
+    {
+        [$from, $to] = $this->period($from, $to);
+        // the window starts one second early so a sale at exactly midnight is inside the day
+        $start = date('Y-m-d H:i:s', strtotime($from . ' 00:00:00') - 1);
+        $t = $this->totals($start, $to . ' 23:59:59');
+        unset($t['sales']);
+        $out = array_merge(['from' => $from, 'to' => $to], $t);
+        $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
+
+        return $withCost ? $out : self::withoutCost($out);
+    }
+
+    /** The drugs that moved: by units sold, or by the money they brought in. */
+    public function reportTop(string $from = '', string $to = '', int $limit = 20, string $by = 'qty', bool $withCost = true): array
+    {
+        [$from, $to] = $this->period($from, $to);
+        $order = $by === 'value' ? 'revenue DESC' : 'qty DESC';
+        $limit = max(1, min($limit, 100));
+        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, SUM(-m.qty) qty,
+                                   SUM(-m.qty*m.unit_price_cents) revenue, SUM(-m.qty*m.unit_cost_cents) cost
+                            FROM stock_movements m JOIN drugs d ON d.id=m.drug_id
+                            WHERE m.type='sale' AND m.at BETWEEN ? AND ?
+                            GROUP BY d.id ORDER BY " . $order . ' LIMIT ' . $limit,
+            [$from . ' 00:00:00', $to . ' 23:59:59']);
+        $out = array_map(fn ($r) => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            'qty' => (int) $r->qty, 'revenue' => (int) $r->revenue, 'cost' => (int) $r->cost,
+            'profit' => (int) $r->revenue - (int) $r->cost], $rows);
+
+        return $withCost ? $out : array_map([self::class, 'withoutCost'], $out);
+    }
+
+    /** Where the open shift starts: right after the last close, or the start of today. */
+    public function shiftStart(): string
+    {
+        $last = DB::selectOne('SELECT MAX(closed_at) c FROM shift_closes');
+
+        return ($last && $last->c) ? (string) $last->c : self::today() . ' 00:00:00';
+    }
+
+    /** The shift that is open right now. */
+    public function shiftCurrent(bool $withCost = true): array
+    {
+        $from = $this->shiftStart();
+        $to = self::now();
+        $t = $this->totals($from, $to);
+        $invoices = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'net' => (int) $r->net_cents, 'at' => $r->at],
+            $t['sales']);
+        unset($t['sales'], $t['days']);
+        $out = array_merge(['from' => $from, 'to' => $to], $t, ['list' => $invoices]);
+        $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
+
+        return $withCost ? $out : self::withoutCost($out);
+    }
+
+    /** Close the open shift: record it, and hand back what it was. */
+    public function shiftClose(array $me): array
+    {
+        $shift = $this->shiftCurrent(true);
+        if ($shift['invoices'] === 0 && $shift['returns'] === 0) {
+            throw new PharmacyException('مفيش حركة في الوردية دي، مفيش حاجة تتقفل', 422);
+        }
+        $id = (int) DB::table('shift_closes')->insertGetId([
+            'opened_at' => $shift['from'], 'closed_at' => self::now(),
+            'user_id' => (int) $me['id'], 'invoices' => $shift['invoices'],
+            'revenue_cents' => $shift['revenue'], 'cost_cents' => $shift['cost'], 'profit_cents' => $shift['profit'],
+            'discount_cents' => $shift['discount'], 'returns_cents' => $shift['returns'],
+        ]);
+        $this->audit((int) $me['id'], 'shift_close', '#' . $id . ' ' . $shift['invoices'] . ' invoices ' . ($shift['revenue'] / 100));
+
+        $out = $shift;
+        $out['id'] = $id;
+
+        return $this->seesCost($me) ? $out : self::withoutCost($out);
     }
 
     /** The home screen: today's numbers plus what needs attention now. */

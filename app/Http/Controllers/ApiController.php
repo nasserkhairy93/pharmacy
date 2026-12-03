@@ -27,6 +27,8 @@ class ApiController extends Controller
         'settings' => null, 'settings_save' => 'users', 'phone_info' => null,
         'import_preview' => 'purchase', 'import_commit' => 'purchase',
         'backups' => 'users', 'backup_now' => 'users',
+        'report_sales' => 'reports', 'report_top' => 'reports',
+        'shift_current' => 'sell', 'shift_close' => 'sell',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -177,6 +179,12 @@ class ApiController extends Controller
             case 'batches': return ['rows' => $ph->batches((int) ($b['drug_id'] ?? 0), $ph->seesCost($u))];
             case 'movements': return ['rows' => $ph->movements((int) ($b['drug_id'] ?? 0), $ph->seesCost($u))];
             case 'adjust': return $ph->adjust($b, $u);
+
+            case 'report_sales': return $ph->reportSales((string) ($b['from'] ?? ''), (string) ($b['to'] ?? ''), $ph->seesCost($u));
+            case 'report_top': return ['rows' => $ph->reportTop((string) ($b['from'] ?? ''), (string) ($b['to'] ?? ''),
+                (int) ($b['limit'] ?? 20), (string) ($b['by'] ?? 'qty'), $ph->seesCost($u))];
+            case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
+            case 'shift_close': return $ph->shiftClose($u);
 
             case 'alerts': return $ph->alerts(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null, $ph->seesCost($u));
             case 'daily': return $ph->daily($b['day'] ?? null, $ph->seesCost($u));

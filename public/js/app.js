@@ -90,6 +90,8 @@ const TABS = [
   ['stock', 'المخزون', null],
   ['alerts', 'التنبيهات', null],
   ['drugs', 'الأصناف', null],
+  ['reports', 'التقارير', 'reports'],
+  ['shift', 'الوردية', 'sell'],
   ['users', 'المستخدمين', 'users'],
   ['settings', 'الإعدادات', 'users'],
 ];
@@ -117,7 +119,8 @@ function shell() {
 }
 
 function renderTab() {
-  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, alerts: alertsView, drugs: drugsView, users: usersView, settings: settingsView };
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, alerts: alertsView,
+    drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
   (map[S.tab] || homeView)();
 }
 
@@ -639,6 +642,131 @@ async function userForm(id) {
     });
     closeModal(); toast('تم الحفظ', 'ok'); usersView();
   });
+}
+
+/* ---------------------------------------------------------------- reports */
+
+const dayInputs = () => {
+  const t = new Date();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  return { first: iso(new Date(t.getFullYear(), t.getMonth(), 1)), today: iso(t) };
+};
+
+async function reportsView() {
+  const { first, today } = dayInputs();
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">التقارير</h2><span class="spacer"></span>
+        <input id="rf" type="date" value="${first}" style="max-width:170px">
+        <input id="rt" type="date" value="${today}" style="max-width:170px">
+        <button class="b pri" id="rGo">اعرض</button>
+        <button class="b" id="rPrint">طباعة</button>
+      </div>
+      <div id="rsum" style="margin-top:12px" class="muted">...</div>
+    </div>
+    <div class="card"><div class="row"><h2 style="margin:0">الأكثر مبيعاً</h2><span class="spacer"></span>
+      <button class="sm" id="rByQty">بالكمية</button> <button class="sm" id="rByVal">بالمبلغ</button></div>
+      <div id="rtop" style="margin-top:10px" class="muted">...</div></div>
+    <div class="card"><h2>يوم بيوم</h2><div id="rdays" class="muted">...</div></div>`;
+  S.report = { by: 'qty' };
+  const load = async () => {
+    const from = $('rf').value, to = $('rt').value;
+    const [sum, top] = await Promise.all([
+      run(() => api('report_sales', { from, to })),
+      run(() => api('report_top', { from, to, by: S.report.by, limit: 20 })),
+    ]);
+    if (!sum || !top) return;
+    S.report.sum = sum; S.report.top = top.rows;
+    const card = (k, v, cls) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div></div>`;
+    $('rsum').innerHTML = `<div class="grid cols-4">
+      ${card('المبيعات', money(sum.revenue))}
+      ${'profit' in sum ? card('الربح', money(sum.profit), 'ok') : ''}
+      ${'margin_pct' in sum ? card('نسبة الربح', sum.margin_pct + '%') : ''}
+      ${card('فواتير', sum.invoices)}
+      ${card('وحدات', sum.units)}
+      ${card('خصم ممنوح', money(sum.discount))}
+      ${card('مرتجعات', money(sum.returns))}
+    </div>`;
+    $('rtop').innerHTML = top.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الكمية</th><th class="num">المبلغ</th>${'profit' in (top.rows[0] || {}) ? '<th class="num">الربح</th>' : ''}</tr></thead><tbody>
+      ${top.rows.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+        <td class="num">${x.qty}</td><td class="num">${money(x.revenue)}</td>
+        ${'profit' in x ? `<td class="num">${money(x.profit)}</td>` : ''}</tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش مبيعات في الفترة دي.</div>';
+    $('rdays').innerHTML = sum.days.length ? `<table><thead><tr><th>اليوم</th><th class="num">المبيعات</th><th class="num">فواتير</th><th class="num">وحدات</th></tr></thead><tbody>
+      ${sum.days.map((d) => `<tr><td>${esc(d.date)}</td><td class="num">${money(d.revenue)}</td><td class="num">${d.invoices}</td><td class="num">${d.units}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش حركة.</div>';
+  };
+  $('rGo').onclick = load;
+  $('rByQty').onclick = () => { S.report.by = 'qty'; load(); };
+  $('rByVal').onclick = () => { S.report.by = 'value'; load(); };
+  $('rPrint').onclick = () => { if (S.report.sum) printReport(S.report); };
+  load();
+}
+
+function printReport(r) {
+  const s = r.sum;
+  const rows = r.top.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.qty}</td><td>${money(x.revenue)}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    <div style="text-align:center">تقرير من ${esc(s.from)} إلى ${esc(s.to)}</div>
+    <hr>
+    <div style="display:flex;justify-content:space-between"><span>المبيعات</span><span>${money(s.revenue)}</span></div>
+    ${'profit' in s ? `<div style="display:flex;justify-content:space-between"><span>الربح</span><span>${money(s.profit)}</span></div>` : ''}
+    <div style="display:flex;justify-content:space-between"><span>فواتير</span><span>${s.invoices}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>خصم</span><span>${money(s.discount)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>مرتجعات</span><span>${money(s.returns)}</span></div>
+    <hr>
+    <div style="font-weight:700;margin-bottom:4px">الأكثر مبيعاً</div>
+    <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>كمية</th><th>مبلغ</th></tr></thead><tbody>${rows}</tbody></table>
+  </div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+/* ---------------------------------------------------------------- shift */
+
+async function shiftView() {
+  const s = await run(() => api('shift_current'));
+  if (!s) return;
+  const card = (k, v, cls) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls || ''}">${v}</div></div>`;
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">الوردية المفتوحة</h2><span class="spacer"></span>
+        <span class="muted small">من ${esc(s.from)}</span>
+        <button class="b pri" id="shClose">تقفيل الوردية</button></div>
+      <div class="grid cols-4" style="margin-top:12px">
+        ${card('مبيعات الوردية', money(s.revenue))}
+        ${'profit' in s ? card('الربح', money(s.profit), 'ok') : ''}
+        ${card('فواتير', s.invoices)}
+        ${card('خصم ممنوح', money(s.discount))}
+        ${card('مرتجعات', money(s.returns))}
+      </div>
+      <div style="margin-top:12px">${s.list.length ? `<table><thead><tr><th>الفاتورة</th><th>الوقت</th><th class="num">الصافي</th></tr></thead><tbody>
+        ${s.list.map((x) => `<tr><td>${esc(x.ref)}</td><td>${esc((x.at || '').slice(11, 16))}</td><td class="num">${money(x.net)}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">مفيش فواتير في الوردية دي لسه.</div>'}</div>
+    </div>`;
+  $('shClose').onclick = () => run(async () => {
+    const r = await api('shift_close');
+    toast('اتقفلت الوردية #' + r.id, 'ok');
+    printShift(r);
+    shiftView();
+  });
+}
+
+function printShift(s) {
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    <div style="text-align:center">تقفيل وردية ${s.id ? '#' + s.id : ''}</div>
+    <div style="text-align:center">${esc(s.from)} → ${esc(s.to)}</div>
+    <hr>
+    <div style="display:flex;justify-content:space-between"><span>المبيعات</span><span>${money(s.revenue)}</span></div>
+    ${'profit' in s ? `<div style="display:flex;justify-content:space-between"><span>الربح</span><span>${money(s.profit)}</span></div>` : ''}
+    <div style="display:flex;justify-content:space-between"><span>فواتير</span><span>${s.invoices}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>خصم</span><span>${money(s.discount)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>مرتجعات</span><span>${money(s.returns)}</span></div>
+    <hr>
+    <div style="text-align:center;margin-top:6px">توقيع المستلم: ................</div>
+  </div>`;
+  setTimeout(() => window.print(), 80);
 }
 
 /* ---------------------------------------------------------------- settings */
