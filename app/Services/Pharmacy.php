@@ -311,6 +311,46 @@ class Pharmacy
         return $this->drugOut($r);
     }
 
+    /** Keep the price in the history, so "why is this 30 pounds now?" has an answer. */
+    public function recordPrice(int $drugId, int $price, array $me, string $note = ''): void
+    {
+        DB::insert('INSERT INTO drug_prices(drug_id,price_cents,user_id,note,at) VALUES(?,?,?,?,?)',
+            [$drugId, $price, isset($me['id']) ? (int) $me['id'] : null, mb_substr($note, 0, 120), self::now()]);
+    }
+
+    /** What this drug has cost the customer over time, newest first. */
+    public function priceHistory(int $drugId): array
+    {
+        $this->drug($drugId);
+
+        return array_map(fn ($r) => ['price' => (int) $r->price_cents, 'at' => $r->at, 'note' => $r->note,
+            'by' => $r->full_name], DB::select('SELECT p.*, u.full_name FROM drug_prices p
+                LEFT JOIN ph_users u ON u.id=p.user_id WHERE p.drug_id=? ORDER BY p.id DESC LIMIT 30', [$drugId]));
+    }
+
+    /**
+     * The other products with the same active ingredient, cheapest first, with what is on hand.
+     * This is the "what can I give instead" list a pharmacist actually uses.
+     */
+    public function alternatives(int $drugId, bool $withCost = true): array
+    {
+        $drug = $this->drug($drugId);
+        $ingredient = trim((string) ($drug['active_ingredient'] ?? ''));
+        if ($ingredient === '') return [];
+        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.manufacturer, d.price_cents, d.strips_per_box,
+                                   COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
+                            FROM drugs d
+                            WHERE d.id<>? AND d.active=1 AND d.active_ingredient<>''
+                              AND LOWER(TRIM(d.active_ingredient))=LOWER(TRIM(?))
+                            ORDER BY d.price_cents, d.name_en LIMIT 50", [$drugId, $ingredient]);
+        $out = array_map(fn ($r) => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            'manufacturer' => $r->manufacturer, 'price' => (int) $r->price_cents, 'qty' => (int) $r->qty,
+            'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
+            'in_stock' => (int) $r->qty > 0], $rows);
+
+        return $withCost ? $out : array_map([self::class, 'withoutCost'], $out);
+    }
+
     public function drugByBarcode(string $code): array
     {
         $r = DB::selectOne('SELECT * FROM drugs WHERE barcode=? AND active=1', [trim($code)]);
@@ -345,16 +385,23 @@ class Pharmacy
         $key = Arabic::searchKey($nameEn, $nameAr, $ingredient, $manufacturer);
         $skel = Arabic::skeletonKey($nameEn, $nameAr, $ingredient, $manufacturer);
         if ($id) {
-            $this->drug($id);
+            $before = $this->drug($id);
             DB::update('UPDATE drugs SET name_en=?, name_ar=?, active_ingredient=?, manufacturer=?, barcode=?, price_cents=?, min_stock=?, strips_per_box=?, search_key=?, skeleton=? WHERE id=?',
                 [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel, $id]);
-            $this->audit((int) $me['id'], 'drug_edit', $nameEn);
+            if ((int) $before['price'] !== $price) {
+                $this->recordPrice($id, $price, $me, 'تعديل يدوي');
+                $this->audit((int) $me['id'], 'price_change', sprintf('%s %s -> %s', $nameEn,
+                    number_format($before['price'] / 100, 2, '.', ''), number_format($price / 100, 2, '.', '')));
+            } else {
+                $this->audit((int) $me['id'], 'drug_edit', $nameEn);
+            }
 
             return ['id' => $id];
         }
         DB::insert('INSERT INTO drugs(name_en,name_ar,active_ingredient,manufacturer,barcode,price_cents,min_stock,strips_per_box,active,search_key,skeleton) VALUES(?,?,?,?,?,?,?,?,1,?,?)',
             [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel]);
         $newId = (int) DB::getPdo()->lastInsertId();
+        $this->recordPrice($newId, $price, $me, 'سعر أول مرة');
         $this->audit((int) $me['id'], 'drug_add', $nameEn);
 
         return ['id' => $newId];

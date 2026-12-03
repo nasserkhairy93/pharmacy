@@ -31,6 +31,7 @@ class ApiController extends Controller
         'shift_current' => 'sell', 'shift_close' => 'sell',
         'hold_save' => 'sell', 'holds' => 'sell', 'hold_take' => 'sell', 'hold_delete' => 'sell',
         'recent_items' => null,
+        'alternatives' => null, 'price_history' => null,
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -161,6 +162,8 @@ class ApiController extends Controller
             case 'drugs': return ['rows' => $ph->search((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 30), (int) ($b['offset'] ?? 0))];
             case 'drug_get': return $ph->drug($id());
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
+            case 'alternatives': return ['rows' => $ph->alternatives($id(), $ph->seesCost($u))];
+            case 'price_history': return ['rows' => $ph->priceHistory($id())];
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 

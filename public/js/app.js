@@ -686,11 +686,28 @@ async function drugsView() {
     $('drows').innerHTML = r.rows.length ? `<table><thead><tr><th>الاسم</th><th>المادة الفعالة</th><th>الشركة</th><th class="num">السعر</th><th>باركود</th><th></th></tr></thead><tbody>
       ${r.rows.map((d) => `<tr><td>${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar)}</small></td><td class="small">${esc(d.active_ingredient)}</td>
         <td class="small">${esc(d.manufacturer)}</td><td class="num">${money(d.price)}</td><td class="small">${esc(d.barcode || '—')}</td>
-        <td>${can('drugs_edit') ? `<button class="sm" onclick="drugForm(${d.id})">تعديل</button>` : ''}</td></tr>`).join('')}
+        <td><button class="sm" onclick="altDlg(${d.id})">بدائل</button> ${can('drugs_edit') ? `<button class="sm" onclick="drugForm(${d.id})">تعديل</button>` : ''}</td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">مفيش نتائج</div>';
   };
   $('dq').oninput = debounce(load, 250);
   load();
+}
+
+async function altDlg(id) {
+  const [alts, hist] = await Promise.all([run(() => api('alternatives', { id })), run(() => api('price_history', { id }))]);
+  if (!alts || !hist) return;
+  modal(`<h3 style="margin-top:0">البدائل</h3>
+    <div class="muted small">نفس المادة الفعالة، الأرخص الأول.</div>
+    ${alts.rows.length ? `<table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الشركة</th><th class="num">السعر</th><th class="num">المتاح</th></tr></thead><tbody>
+      ${alts.rows.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+        <td class="small">${esc(x.manufacturer || '—')}</td><td class="num">${money(x.price)}</td>
+        <td class="num">${x.qty}${x.in_stock ? '' : ' <span class="chip warn">مش موجود</span>'}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted" style="margin-top:8px">مفيش بدائل مسجلة (الصنف من غير مادة فعالة، أو مفيش غيره بنفس المادة).</div>'}
+    <h3 style="margin-top:16px">تاريخ السعر</h3>
+    ${hist.rows.length ? `<table><thead><tr><th>السعر</th><th>الوقت</th><th>ملاحظة</th></tr></thead><tbody>
+      ${hist.rows.map((x) => `<tr><td class="num">${money(x.price)}</td><td class="small">${esc(x.at)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش تاريخ سعر.</div>'}
+    <div class="row" style="margin-top:12px"><button class="b" onclick="closeModal()">إغلاق</button></div>`);
 }
 
 async function drugForm(id) {
