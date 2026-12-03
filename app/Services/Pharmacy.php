@@ -28,6 +28,12 @@ class Pharmacy
 
     public const ROLES = ['admin', 'pharmacist', 'cashier'];
 
+    /** The roles that may see cost and profit, and change a price away from the official one. */
+    public const COST_ROLES = ['admin', 'pharmacist'];
+
+    /** Default discount limit for everyone below admin, until the admin sets another one. */
+    public const DEFAULT_MAX_DISCOUNT_PCT = 10;
+
     public const MOVEMENT_TYPES = ['purchase', 'sale', 'customer_return', 'supplier_return', 'adjustment'];
 
     public static function now(): string
@@ -63,7 +69,7 @@ class Pharmacy
 
     public function settings(): array
     {
-        $out = ['near_expiry_days' => '90'];
+        $out = ['near_expiry_days' => '90', 'max_discount_pct' => (string) self::DEFAULT_MAX_DISCOUNT_PCT];
         foreach (DB::select('SELECT key, value FROM ph_settings') as $r) {
             $out[$r->key] = (string) $r->value;
         }
@@ -71,20 +77,83 @@ class Pharmacy
         return $out;
     }
 
-    public function settingsSave(array $b): array
+    public function settingsSave(array $b, array $me = []): array
     {
+        $changes = [];
         if (array_key_exists('near_expiry_days', $b)) {
             $d = (int) $b['near_expiry_days'];
             if ($d < 1 || $d > 730) throw new PharmacyException('near_expiry_days must be 1..730', 422);
-            DB::update('UPDATE ph_settings SET value=? WHERE key=?', [(string) $d, 'near_expiry_days']);
+            $this->setSetting('near_expiry_days', (string) $d);
+            $changes[] = 'near_expiry_days=' . $d;
+        }
+        if (array_key_exists('max_discount_pct', $b)) {
+            $raw = trim((string) $b['max_discount_pct']);
+            if ($raw === '' || !preg_match('/^\d{1,3}$/', $raw) || (int) $raw > 100) {
+                throw new PharmacyException('max_discount_pct must be 0..100', 422);
+            }
+            $this->setSetting('max_discount_pct', (string) (int) $raw);
+            $changes[] = 'max_discount_pct=' . (int) $raw;
+        }
+        if ($changes) {
+            $this->audit(isset($me['id']) ? (int) $me['id'] : null, 'settings', implode(' ', $changes));
         }
 
         return $this->settings();
     }
 
+    private function setSetting(string $key, string $value): void
+    {
+        if (DB::selectOne('SELECT key FROM ph_settings WHERE key=?', [$key])) {
+            DB::update('UPDATE ph_settings SET value=? WHERE key=?', [$value, $key]);
+        } else {
+            DB::insert('INSERT INTO ph_settings(key,value) VALUES(?,?)', [$key, $value]);
+        }
+    }
+
     public function can(array $user, string $perm): bool
     {
         return in_array($user['role'], self::PERMS[$perm] ?? [], true);
+    }
+
+    /** Cost and profit are for the owner and the pharmacist. A cashier never sees them. */
+    public function seesCost(array $user): bool
+    {
+        return in_array($user['role'] ?? '', self::COST_ROLES, true);
+    }
+
+    /** The admin's discount limit, in basis points (10% = 1000). */
+    public function maxDiscountBp(): int
+    {
+        $pct = (int) ($this->settings()['max_discount_pct'] ?? self::DEFAULT_MAX_DISCOUNT_PCT);
+
+        return max(0, min(100, $pct)) * 100;
+    }
+
+    /**
+     * The official selling prices of one drug: the box, and the strip when the box holds more
+     * than one. A cashier may sell at these and nothing else.
+     */
+    public function officialPrices(array $drug): array
+    {
+        $prices = [(int) $drug['price']];
+        $spb = (int) ($drug['strips_per_box'] ?? 0);
+        if ($spb > 1) $prices[] = intdiv((int) $drug['price'] + intdiv($spb, 2), $spb);
+
+        return array_values(array_unique($prices));
+    }
+
+    /** "10" for 1000 basis points, "12.5" for 1250: a percentage as people read it. */
+    public static function pct(int $bp): string
+    {
+        return rtrim(rtrim(number_format($bp / 100, 2, '.', ''), '0'), '.') ?: '0';
+    }
+
+    /** Remove every money figure a cashier is not allowed to see. */
+    public static function withoutCost(array $row): array
+    {
+        unset($row['unit_cost'], $row['cost_price'], $row['cost_value'], $row['cost'], $row['profit']);
+
+        return $row;
     }
 
     // ---------------------------------------------------------------- users
@@ -133,6 +202,9 @@ class Pharmacy
             if ($password !== '') {
                 $this->setPassword($id, $password);
             }
+            $this->audit(isset($me['id']) ? (int) $me['id'] : null, 'user_edit', sprintf(
+                '%s role %s -> %s active=%d%s', $username, $u->role, $role, $active,
+                $password !== '' ? ' password_reset' : ''));
 
             return ['id' => $id];
         }
@@ -142,8 +214,10 @@ class Pharmacy
             throw new PharmacyException('Username already exists', 409);
         }
         $this->setPassword(0, $password, $username, $fullName, $role);
+        $newId = (int) DB::getPdo()->lastInsertId();
+        $this->audit(isset($me['id']) ? (int) $me['id'] : null, 'user_add', sprintf('%s role=%s', $username, $role));
 
-        return ['id' => (int) DB::getPdo()->lastInsertId()];
+        return ['id' => $newId];
     }
 
     private function activeAdmins(): int
@@ -428,10 +502,17 @@ class Pharmacy
         if (!is_array($lines) || !$lines) throw new PharmacyException('Invoice needs at least one line', 422);
         $discountBp = (int) round((float) ($b['discount_pct'] ?? 0) * 100);
         if ($discountBp < 0 || $discountBp > 10000) throw new PharmacyException('Discount must be between 0 and 100', 422);
+        $capBp = $this->maxDiscountBp();
+        $isAdmin = ($me['role'] ?? '') === 'admin';
+        if ($discountBp > $capBp && !$isAdmin) {
+            throw new PharmacyException(sprintf('الخصم %s%% أكبر من أقصى خصم مسموح بيه (%s%%)',
+                self::pct($discountBp), self::pct($capBp)), 422);
+        }
+        $mayChangePrice = $this->seesCost($me);
         $customer = trim((string) ($b['customer'] ?? ''));
         $today = self::today();
 
-        return DB::transaction(function () use ($lines, $discountBp, $customer, $me, $today) {
+        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today) {
             $ref = $this->nextRef('S');
             DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
                 [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
@@ -454,6 +535,7 @@ class Pharmacy
 
             $gross = 0;
             $net = 0;
+            $overrides = [];
             $keep = 10000 - $discountBp;   // per-unit price is discounted, totals are the sum of line amounts
             foreach ($lines as $ln) {
                 $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
@@ -461,6 +543,14 @@ class Pharmacy
                 $price = (isset($ln['unit_price']) && $ln['unit_price'] !== '' && $ln['unit_price'] !== null)
                     ? self::money($ln['unit_price']) : $drug['price'];
                 if ($price < 0) throw new PharmacyException('Price cannot be negative', 422);
+                $official = $this->officialPrices($drug);
+                if (!in_array($price, $official, true)) {
+                    if (!$mayChangePrice) {
+                        throw new PharmacyException(sprintf('الكاشير ما ينفعش يغيّر سعر %s: السعر الرسمي %s',
+                            $drug['name_en'], number_format($drug['price'] / 100, 2, '.', '')), 422);
+                    }
+                    $overrides[] = $drug['name_en'] . ' ' . number_format($price / 100, 2, '.', '');
+                }
                 $netUnit = intdiv($price * $keep + 5000, 10000);
                 foreach ($this->allocate($pool[$drug['id']], $qty, $today, $drug['id']) as [$batchId, $take]) {
                     $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
@@ -473,8 +563,14 @@ class Pharmacy
             }
             DB::update('UPDATE sales SET gross_cents=?, net_cents=? WHERE id=?', [$gross, $net, $saleId]);
             $this->audit((int) $me['id'], 'sale', $ref . ' ' . $net / 100);
+            if ($discountBp > $capBp) {
+                $this->audit((int) $me['id'], 'discount_override', $ref . ' ' . self::pct($discountBp) . '% over cap');
+            }
+            if ($overrides) {
+                $this->audit((int) $me['id'], 'price_override', $ref . ' ' . implode(', ', $overrides));
+            }
 
-            return $this->saleGet($saleId);
+            return $this->saleGet($saleId, $mayChangePrice);
         });
     }
 
@@ -505,11 +601,11 @@ class Pharmacy
         return $out;
     }
 
-    public function saleGet(int $id): array
+    public function saleGet(int $id, bool $withCost = true): array
     {
         $s = DB::selectOne('SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE s.id=?', [$id]);
         if (!$s) throw new PharmacyException('Sale not found', 404);
-        $lines = array_map(fn ($m) => $this->movementOut($m),
+        $lines = array_map(fn ($m) => $withCost ? $this->movementOut($m) : self::withoutCost($this->movementOut($m)),
             DB::select('SELECT m.*, d.name_en, d.name_ar, b.expiry, b.batch_no FROM stock_movements m
                         LEFT JOIN drugs d ON d.id=m.drug_id LEFT JOIN batches b ON b.id=m.batch_id
                         WHERE m.sale_id=? ORDER BY m.id', [$id]));
@@ -619,7 +715,7 @@ class Pharmacy
 
     // ---------------------------------------------------------------- stock
 
-    public function stock(string $q = '', int $limit = 100, int $offset = 0): array
+    public function stock(string $q = '', int $limit = 100, int $offset = 0, bool $withCost = true): array
     {
         $limit = max(1, min($limit, 500));
         $offset = max(0, $offset);
@@ -638,33 +734,38 @@ class Pharmacy
         $today = self::today();
         $soon = date('Y-m-d', strtotime($today . ' +90 days'));
         $rows = DB::select($sql, $args);
-
-        return array_map(fn ($r) => ['drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+        $rows = array_map(fn ($r) => ['drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
                 'price' => (int) $r->price_cents, 'min_stock' => (int) $r->min_stock,
                 'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box],
             'qty' => (int) $r->qty, 'next_expiry' => $r->next_expiry, 'cost_value' => (int) $r->cost_value,
             'low' => (int) $r->qty <= (int) $r->min_stock,
             'expired_or_near' => $r->next_expiry !== null && $r->next_expiry <= $soon], $rows);
+
+        return $withCost ? $rows : array_map([self::class, 'withoutCost'], $rows);
     }
 
-    public function batches(int $drugId): array
+    public function batches(int $drugId, bool $withCost = true): array
     {
         $this->drug($drugId);
 
-        return array_map(fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id, 'batch_no' => $r->batch_no,
+        $rows = array_map(fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id, 'batch_no' => $r->batch_no,
             'expiry' => $r->expiry, 'qty_on_hand' => (int) $r->qty_on_hand, 'cost_price' => (int) $r->cost_cents,
             'expired' => $r->expiry < self::today()],
             DB::select('SELECT * FROM batches WHERE drug_id=? ORDER BY expiry, id', [$drugId]));
+
+        return $withCost ? $rows : array_map([self::class, 'withoutCost'], $rows);
     }
 
-    public function movements(int $drugId): array
+    public function movements(int $drugId, bool $withCost = true): array
     {
         $this->drug($drugId);
 
-        return array_map([$this, 'movementOut'], DB::select(
+        $rows = array_map([$this, 'movementOut'], DB::select(
             'SELECT m.*, d.name_en, d.name_ar, b.expiry, b.batch_no FROM stock_movements m
              LEFT JOIN drugs d ON d.id=m.drug_id LEFT JOIN batches b ON b.id=m.batch_id
              WHERE m.drug_id=? ORDER BY m.id DESC LIMIT 200', [$drugId]));
+
+        return $withCost ? $rows : array_map([self::class, 'withoutCost'], $rows);
     }
 
     public function adjust(array $b, array $me): array
@@ -689,7 +790,7 @@ class Pharmacy
         });
     }
 
-    public function alerts(?int $days = null): array
+    public function alerts(?int $days = null, bool $withCost = true): array
     {
         $days = $days ?: (int) ($this->settings()['near_expiry_days'] ?? 90);
         $today = self::today();
@@ -708,10 +809,15 @@ class Pharmacy
                         GROUP BY d.id HAVING COALESCE(SUM(b.qty_on_hand),0) <= d.min_stock
                         ORDER BY qty, d.name_en'));
 
+        if (!$withCost) {
+            $expired = array_map([self::class, 'withoutCost'], $expired);
+            $soon = array_map([self::class, 'withoutCost'], $soon);
+        }
+
         return ['expired' => $expired, 'near_expiry' => $soon, 'low_stock' => $low, 'days' => $days];
     }
 
-    public function daily(?string $day = null): array
+    public function daily(?string $day = null, bool $withCost = true): array
     {
         $day = $day ?: self::today();
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) throw new PharmacyException('Date must be YYYY-MM-DD', 422);
@@ -730,22 +836,26 @@ class Pharmacy
             }
         }
 
-        return ['date' => $day, 'revenue' => $revenue, 'cost' => $cost, 'profit' => $revenue - $cost,
+        $out = ['date' => $day, 'revenue' => $revenue, 'cost' => $cost, 'profit' => $revenue - $cost,
             'invoices' => count($invoices), 'units' => $items];
+
+        return $withCost ? $out : self::withoutCost($out);
     }
 
     /** The home screen: today's numbers plus what needs attention now. */
-    public function dashboard(): array
+    public function dashboard(?array $user = null): array
     {
-        $d = $this->daily();
-        $a = $this->alerts();
+        $withCost = $user === null ? true : $this->seesCost($user);
+        $d = $this->daily(null, $withCost);
+        $a = $this->alerts(null, $withCost);
         $recent = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'customer' => $r->customer,
             'net' => (int) $r->net_cents, 'at' => $r->at],
             DB::select('SELECT * FROM sales ORDER BY id DESC LIMIT 8'));
 
         return ['today' => $d, 'counts' => ['expired' => count($a['expired']), 'near_expiry' => count($a['near_expiry']),
             'low_stock' => count($a['low_stock'])], 'recent' => $recent,
-            'drugs' => $this->catalogCount(), 'settings' => $this->settings()];
+            'drugs' => $this->catalogCount(), 'settings' => $this->settings(),
+            'can_see_cost' => $withCost, 'max_discount_pct' => $this->maxDiscountBp() / 100];
     }
 
     public function nextRef(string $prefix): string

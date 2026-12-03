@@ -140,7 +140,7 @@ class ApiController extends Controller
         $id = fn () => (int) ($b['id'] ?? 0);
 
         switch ($action) {
-            case 'dashboard': return $ph->dashboard();
+            case 'dashboard': return $ph->dashboard($u);
 
             case 'drugs': return ['rows' => $ph->search((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 30), (int) ($b['offset'] ?? 0))];
             case 'drug_get': return $ph->drug($id());
@@ -155,26 +155,26 @@ class ApiController extends Controller
             case 'purchase_save': return $ph->purchaseSave($b, $u);
 
             case 'sales': return ['rows' => $ph->sales((int) ($b['limit'] ?? 50), (string) ($b['q'] ?? ''))];
-            case 'sale_get': return $ph->saleGet($id());
+            case 'sale_get': return $ph->saleGet($id(), $ph->seesCost($u));
             case 'sale_save': return $ph->saleSave($b, $u);
 
             case 'return_customer': return $ph->customerReturn($b, $u);
             case 'return_supplier': return $ph->supplierReturn($b, $u);
 
-            case 'stock': return ['rows' => $ph->stock((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 100), (int) ($b['offset'] ?? 0))];
-            case 'batches': return ['rows' => $ph->batches((int) ($b['drug_id'] ?? 0))];
-            case 'movements': return ['rows' => $ph->movements((int) ($b['drug_id'] ?? 0))];
+            case 'stock': return ['rows' => $ph->stock((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 100), (int) ($b['offset'] ?? 0), $ph->seesCost($u))];
+            case 'batches': return ['rows' => $ph->batches((int) ($b['drug_id'] ?? 0), $ph->seesCost($u))];
+            case 'movements': return ['rows' => $ph->movements((int) ($b['drug_id'] ?? 0), $ph->seesCost($u))];
             case 'adjust': return $ph->adjust($b, $u);
 
-            case 'alerts': return $ph->alerts(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null);
-            case 'daily': return $ph->daily($b['day'] ?? null);
+            case 'alerts': return $ph->alerts(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null, $ph->seesCost($u));
+            case 'daily': return $ph->daily($b['day'] ?? null, $ph->seesCost($u));
 
             case 'users': return ['rows' => $ph->users()];
             case 'user_save': return $ph->userSave($b, $u);
             case 'change_password': return $ph->changePassword($u, (string) ($b['current'] ?? ''), (string) ($b['password'] ?? ''));
 
             case 'settings': return $ph->settings();
-            case 'settings_save': return $ph->settingsSave($b);
+            case 'settings_save': return $ph->settingsSave($b, $u);
             case 'phone_info': return $this->phoneInfo()->getData(true);
 
             case 'import_preview': return $import->preview((string) ($b['file'] ?? ''));

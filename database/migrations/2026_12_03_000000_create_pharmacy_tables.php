@@ -128,7 +128,7 @@ return new class extends Migration
             $t->index('at');
         });
 
-        foreach (['near_expiry_days' => '90'] as $k => $v) {
+        foreach (['near_expiry_days' => '90', 'max_discount_pct' => '10'] as $k => $v) {
             DB::table('ph_settings')->insertOrIgnore(['key' => $k, 'value' => $v]);
         }
     }

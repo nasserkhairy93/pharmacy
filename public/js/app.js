@@ -44,9 +44,13 @@ const can = (perm) => {
     sell: ['admin', 'pharmacist', 'cashier'], return_customer: ['admin', 'pharmacist', 'cashier'],
     return_supplier: ['admin', 'pharmacist'], purchase: ['admin', 'pharmacist'], drugs_edit: ['admin', 'pharmacist'],
     adjust: ['admin', 'pharmacist'], reports: ['admin', 'pharmacist'], users: ['admin'],
+    costs: ['admin', 'pharmacist'], price_edit: ['admin', 'pharmacist'],
   };
   return (map[perm] || []).includes(r);
 };
+const isAdmin = () => !!(S.user && S.user.role === 'admin');
+/* The admin's discount limit from the settings; an admin may go up to 100. */
+const discountCap = () => (isAdmin() ? 100 : Number((S.settings || {}).max_discount_pct ?? 10));
 
 /* ------------------------------------------------------------------ login */
 
@@ -138,10 +142,12 @@ async function homeView() {
   const d = await run(() => api('dashboard'));
   if (!d) return;
   const t = d.today;
+  const profitCard = d.can_see_cost
+    ? `<div class="stat"><div class="k">ربح اليوم</div><div class="v ok">${money(t.profit)}</div></div>` : '';
   $('main').innerHTML = `
     <div class="grid cols-4" style="margin-bottom:12px">
       <div class="stat"><div class="k">مبيعات اليوم</div><div class="v">${money(t.revenue)}</div></div>
-      <div class="stat"><div class="k">ربح اليوم</div><div class="v ok">${money(t.profit)}</div></div>
+      ${profitCard}
       <div class="stat"><div class="k">فواتير اليوم</div><div class="v">${t.invoices}</div></div>
       <div class="stat"><div class="k">منتهي الصلاحية</div><div class="v ${d.counts.expired ? 'bad' : ''}">${d.counts.expired}</div></div>
       <div class="stat"><div class="k">قريب ينتهي</div><div class="v ${d.counts.near_expiry ? 'warn' : ''}">${d.counts.near_expiry}</div></div>
@@ -180,7 +186,7 @@ async function sellView() {
         <div id="cart"></div>
         <label>العميل (اختياري)</label><input id="customer" placeholder="اسم العميل">
         <div class="inline" style="margin-top:8px">
-          <div><label>خصم %</label><input id="disc" type="number" min="0" max="100" step="0.5" value="0"></div>
+          <div><label>خصم %${isAdmin() ? '' : ' (أقصى ' + discountCap() + '%)'}</label><input id="disc" type="number" min="0" max="${discountCap()}" step="0.5" value="0"></div>
           <div><button class="b ok" id="saveSale" style="width:100%">حفظ الفاتورة</button></div>
         </div>
         <div id="totals" style="margin-top:10px"></div>
@@ -203,7 +209,10 @@ async function sellView() {
   $('unit').onchange = () => { S.unit = $('unit').value; };
   $('scanBtn').onclick = () => scanFlow((d) => { addToCart(d.id); return true; });
   $('saveSale').onclick = saveSale;
-  $('disc').oninput = renderCart;
+  $('disc').oninput = () => {
+    if (Number($('disc').value || 0) > discountCap()) toast('أقصى خصم مسموح ' + discountCap() + '%', 'warn');
+    renderCart();
+  };
   renderCart();
 }
 
@@ -235,7 +244,7 @@ function cartPrice(i, v) { S.cart[i].price = Math.round(Number(v || 0) * 100); r
 
 function cartTotals() {
   const gross = S.cart.reduce((a, l) => a + l.price * l.qty, 0);
-  const pct = Math.min(100, Math.max(0, Number($('disc') ? $('disc').value : 0) || 0));
+  const pct = Math.min(discountCap(), Math.max(0, Number($('disc') ? $('disc').value : 0) || 0));
   const net = Math.round(gross * (100 - pct) / 100);
   return { gross, pct, net };
 }
@@ -248,7 +257,9 @@ function renderCart() {
     ${S.cart.map((l, i) => `<tr>
       <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
       <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button> ${l.qty} <button class="sm" onclick="cartQty(${i},1)">+</button></td>
-      <td><input style="width:90px;padding:4px" value="${money(l.price)}" onchange="cartPrice(${i},this.value)"></td>
+      <td>${can('price_edit')
+        ? `<input style="width:90px;padding:4px" value="${money(l.price)}" onchange="cartPrice(${i},this.value)">`
+        : `<span class="num">${money(l.price)}</span>`}</td>
       <td class="num">${money(l.price * l.qty)}</td>
       <td><button class="sm" onclick="cartRemove(${i})">✕</button></td></tr>`).join('')}
   </tbody></table>`;
@@ -485,11 +496,12 @@ async function stockView() {
   const load = async () => {
     const r = await run(() => api('stock', { q: $('stq').value.trim(), limit: 200 }));
     if (!r) return;
-    $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th>أقرب صلاحية</th><th class="num">قيمة التكلفة</th><th></th></tr></thead><tbody>
+    const withCost = !!(r.rows[0] && 'cost_value' in r.rows[0]);
+    $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th>أقرب صلاحية</th>${withCost ? '<th class="num">قيمة التكلفة</th>' : ''}<th></th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td>
         <td class="num">${x.qty}${x.low ? ' <span class="chip warn">ناقص</span>' : ''}</td>
         <td>${esc(num(x.next_expiry))}${x.expired_or_near ? ' <span class="chip bad">قريب/منتهي</span>' : ''}</td>
-        <td class="num">${money(x.cost_value)}</td>
+        ${withCost ? `<td class="num">${money(x.cost_value)}</td>` : ''}
         <td><button class="sm" onclick="drugStock(${x.drug.id})">تفاصيل</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">المخزون فاضي. سجّل فاتورة شراء.</div>';
   };
@@ -500,12 +512,13 @@ async function stockView() {
 async function drugStock(drugId) {
   const [b, m] = await Promise.all([run(() => api('batches', { drug_id: drugId })), run(() => api('movements', { drug_id: drugId }))]);
   if (!b || !m) return;
+  const withCost = !!(b.rows[0] && 'cost_price' in b.rows[0]);
   $('detail').style.display = 'block';
   $('detail').innerHTML = `<h2>التشغيلات</h2>
-    <table><thead><tr><th>التشغيلة</th><th>الصلاحية</th><th class="num">المتاح</th><th class="num">التكلفة</th><th></th></tr></thead><tbody>
+    <table><thead><tr><th>التشغيلة</th><th>الصلاحية</th><th class="num">المتاح</th>${withCost ? '<th class="num">التكلفة</th>' : ''}<th></th></tr></thead><tbody>
     ${b.rows.map((x) => `<tr><td>${esc(x.batch_no)}</td><td>${esc(x.expiry)}${x.expired ? ' <span class="chip bad">منتهي</span>' : ''}</td>
-      <td class="num">${x.qty_on_hand}</td><td class="num">${money(x.cost_price)}</td>
-      <td>${can('adjust') ? `<button class="sm" onclick="adjustDlg(${x.id},${x.qty_on_hand})">جرد</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">لا توجد تشغيلات</td></tr>'}
+      <td class="num">${x.qty_on_hand}</td>${withCost ? `<td class="num">${money(x.cost_price)}</td>` : ''}
+      <td>${can('adjust') ? `<button class="sm" onclick="adjustDlg(${x.id},${x.qty_on_hand})">جرد</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="${withCost ? 5 : 4}" class="muted">لا توجد تشغيلات</td></tr>`}
     </tbody></table>
     <h2 style="margin-top:14px">حركة الصنف</h2>
     <table><thead><tr><th>الوقت</th><th>النوع</th><th class="num">الكمية</th><th>المرجع</th><th>ملاحظة</th></tr></thead><tbody>
@@ -637,6 +650,8 @@ async function settingsView() {
     <div class="card" style="max-width:520px">
       <h2>الإعدادات</h2>
       <label>تنبيه الصلاحية قبل (يوم)</label><input id="sed" type="number" min="1" max="730" value="${esc(s.near_expiry_days)}">
+      <label>أقصى نسبة خصم للكاشير والصيدلي (%)</label><input id="sdisc" type="number" min="0" max="100" value="${esc(s.max_discount_pct)}">
+      <div class="muted small" style="margin-top:6px">الكاشير ما ينفعش يخصم أكتر من كده، وما ينفعش يغيّر سعر الصنف عن السعر الرسمي. المدير يقدر يعدّي الحد، وبيتسجل في سجل التدقيق.</div>
       <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ</button></div>
     </div>
     <div class="card" style="max-width:720px">
@@ -650,7 +665,10 @@ async function settingsView() {
       <div class="row" style="margin-top:12px"><button class="b" id="impPrev">معاينة</button><button class="b pri" id="impGo">استيراد</button></div>
       <div id="impout" style="margin-top:10px"></div>
     </div>`;
-  $('sGo').onclick = () => run(async () => { await api('settings_save', { near_expiry_days: $('sed').value }); toast('تم الحفظ', 'ok'); });
+  $('sGo').onclick = () => run(async () => {
+    S.settings = await api('settings_save', { near_expiry_days: $('sed').value, max_discount_pct: $('sdisc').value });
+    toast('تم الحفظ', 'ok');
+  });
   api('phone_info').then((p) => {
     const box = $('phonebox');
     if (!box) return;
