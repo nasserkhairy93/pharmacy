@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from sqlalchemy.exc import IntegrityError
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -17,8 +18,11 @@ from .infrastructure import db as dbmod
 async def lifespan(app: FastAPI):
     s = get_settings()
     with dbmod.SessionLocal() as session:
-        if auth_service.bootstrap_admin(session, s.bootstrap_admin_username, s.bootstrap_admin_password):
-            session.commit()
+        try:
+            if auth_service.bootstrap_admin(session, s.bootstrap_admin_username, s.bootstrap_admin_password):
+                session.commit()
+        except IntegrityError:  # two server processes (computer + phone) started together: the other one made the admin
+            session.rollback()
     yield
 
 

@@ -6,3 +6,5 @@ pydantic>=2.7
 pydantic-settings>=2.3
 PyJWT>=2.8
 python-multipart>=0.0.9
+cryptography>=42
+qrcode>=7.4

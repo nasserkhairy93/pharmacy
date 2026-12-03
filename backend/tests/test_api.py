@@ -113,3 +113,15 @@ def test_frontend_served(client):
     r = client.get("/")
     assert r.status_code == 200 and "نظام الصيدلية" in r.text
     assert client.get("/app.js").status_code == 200
+
+
+def test_barcode_lookup_and_link(client, admin, cashier, drug):
+    h = {"Authorization": admin["Authorization"]}
+    assert client.get("/api/v1/drugs/by-barcode/6221234567890", headers=h).status_code == 404
+    r = client.patch(f"/api/v1/drugs/{drug['id']}", json={"barcode": "6221234567890"}, headers=h)
+    assert r.status_code == 200
+    r = client.get("/api/v1/drugs/by-barcode/6221234567890", headers=cashier)
+    assert r.status_code == 200 and r.json()["id"] == drug["id"]
+    other = client.post("/api/v1/drugs", json={"name_en": "Other", "price": "5"}, headers=h).json()
+    r = client.patch(f"/api/v1/drugs/{other['id']}", json={"barcode": "6221234567890"}, headers=h)
+    assert r.status_code == 409

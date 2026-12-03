@@ -73,10 +73,12 @@ function render() {
 }
 
 /* ---------- drug picker ---------- */
-function picker(box, onPick, ph) {
+function picker(box, onPick, ph, scanAdd) {
   box.classList.add('pk');
   box.insertAdjacentHTML('beforeend', `<input placeholder="${ph || 'ابحث بالاسم عربي أو إنجليزي أو المادة الفعالة'}" autocomplete="off"><ul hidden></ul>`);
   const inp = box.querySelector('input'), ul = box.querySelector('ul');
+  box.insertAdjacentHTML('beforeend', '<button type="button" class="b s x scanbtn">📷 مسح باركود</button>');
+  box.querySelector('.scanbtn').onclick = () => scanFlow(scanAdd || (d => { inp.value = d.name_en; onPick(d); return false; }));
   let seq = 0;
   inp.oninput = run(async () => {
     const q = inp.value.trim(), my = ++seq;
@@ -89,6 +91,26 @@ function picker(box, onPick, ph) {
     ul.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => { const d = drugCache[li.dataset.i]; ul.hidden = true; inp.value = d.name_en; onPick(d); });
   });
   return inp;
+}
+
+/* ---------- barcode scanning ---------- */
+/* onDrug(drug) returns true to keep scanning (sell screen), false to close after one scan. */
+function scanFlow(onDrug) {
+  openScanner(async (code, ui) => {
+    let d = null;
+    try { d = await api('/drugs/by-barcode/' + encodeURIComponent(code)); } catch (e) { if (!/No drug/.test(e.message)) throw e; }
+    if (d) { drugCache[d.id] = d; const more = await onDrug(d); ui.say('✔ ' + d.name_en, false); if (!more) await closeScanner(); return; }
+    if (!can('pharmacist')) return ui.say('باركود غير مسجل: ' + code + ' (الصيدلي يقدر يربطه بصنف)', true);
+    ui.pause(); ui.say('باركود جديد ' + code + ': اختار الصنف اللي يتربط بيه', true);
+    ui.extra.innerHTML = '<div class="pk-wrap"></div><button class="b s x" id="sccancel">تخطي</button>';
+    const done = () => { ui.extra.innerHTML = ''; ui.resume(); };
+    document.getElementById('sccancel').onclick = () => { done(); ui.say('وجّه الكاميرا على الباركود', false); };
+    picker(ui.extra.querySelector('.pk-wrap'), run(async d2 => {
+      const r = await api('/drugs/' + d2.id, {method: 'PATCH', json: {barcode: code}});
+      drugCache[r.id] = r; done(); ui.say('اتربط: ' + r.name_en, false);
+      const more = await onDrug(r); if (!more) await closeScanner();
+    }), 'ابحث عن الصنف لربط الباركود');
+  }, 'مسح باركود');
 }
 
 /* ---------- dashboard ---------- */
@@ -118,12 +140,17 @@ async function vSell() {
     `<div class="row" style="margin-top:12px"><div><label>خصم %</label><input id="sd" type="number" min="0" max="100" value="${cartMeta.disc}"></div>
     <div><label>العميل (اختياري)</label><input id="sc" value="${esc(cartMeta.cust)}"></div>
     <div>الصافي: <b id="stot">${f2(net)} ج</b></div><div><button class="b" id="sdone">إتمام البيع</button></div></div>` : '<p class="muted">الفاتورة فاضية.</p>') + '</div><div id="receipt"></div>';
+  const addScanned = d => {
+    const l = cart.find(x => x.drug_id === d.id && x.price === +d.price);
+    if (l) l.qty += 1; else cart.push({drug_id: d.id, name: d.name_en, qty: 1, price: +d.price});
+    vSell(); return true;
+  };
   picker($('#sp'), run(async d => {
     selDrug = d; $('#spr').value = d.price;
     const b = (await api(`/stock/drugs/${d.id}/batches`)).filter(x => x.qty_on_hand > 0).sort((a, b) => a.expiry < b.expiry ? -1 : 1);
     const ok = b.filter(x => x.expiry >= iso(new Date()));
     $('#sinfo').innerHTML = `الرصيد المتاح للبيع: <b>${ok.reduce((a, x) => a + x.qty_on_hand, 0)}</b> • أقرب صلاحية: ${ok[0] ? ok[0].expiry.slice(0, 7) : '-'} (البيع بنظام الأقدم صلاحية أولاً)`;
-  }));
+  }), null, addScanned);
   $('#sadd').onclick = () => {
     if (!selDrug) return toast('اختار صنف الأول', true);
     const qty = +$('#sq').value, price = +$('#spr').value;

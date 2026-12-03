@@ -13,6 +13,11 @@ def search(q: str = "", limit: int = Query(30, le=100), offset: int = 0,
     return catalog_service.search(db, q, limit, offset)
 
 
+@router.get("/by-barcode/{code}", response_model=schemas.DrugOut)
+def by_barcode(code: str, db: Session = Depends(deps.get_db), _=Depends(deps.ANY)):
+    return catalog_service.by_barcode(db, code)
+
+
 @router.get("/{drug_id}", response_model=schemas.DrugOut)
 def get(drug_id: int, db: Session = Depends(deps.get_db), _=Depends(deps.ANY)):
     return catalog_service.get(db, drug_id)

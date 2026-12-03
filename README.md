@@ -20,6 +20,18 @@ admin adds users.
 
 Your data lives in `pharmacy.db`. Back it up by copying that file while the app is stopped.
 
+## Use your phone as a barcode scanner
+No barcode reader needed: the phone camera scans, and the sale goes into the program on your computer.
+1. Computer and phone on the **same Wi-Fi**.
+2. On the computer run `python start.py --phone` (Windows: `py start.py --phone`). It prints a link like `https://192.168.1.20:8443` and a QR code.
+   If Windows asks about the firewall, choose **Allow** (private network).
+3. On the phone, scan the QR code or type the link. The browser warns about the certificate (the program makes its own, on your computer): tap **Advanced / Show details**, then **Continue**. Do this once.
+4. Log in on the phone, open **بيع** (Sell), tap **📷 مسح باركود**, allow the camera, point it at the box. Each scan adds the drug to the invoice (same box again = +1). Finish the sale on the phone or on the computer screen (open the same invoice screen, data is shared).
+5. First time a box is scanned the program does not know it: choose the drug from the list once (pharmacist or admin), and the barcode is saved. After that it is recognised instantly.
+You can also type a barcode number in the scanner box. The same 📷 button is in every drug search (buy, returns, stock, drugs).
+
+Notes: the phone address changes if your router gives the computer a new IP; just run the command again and use the new link. The invoice cart is kept in each device's screen, so finish the sale on the device you scanned on.
+
 ## Run with Docker (PostgreSQL)
 ```bash
 cp .env.example .env      # edit the three values
