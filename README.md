@@ -1,61 +1,89 @@
-# Pharmacy System (نظام الصيدلية)
+# Pharmacy — Laravel desktop app
 
-Backend and database for a pharmacy: drug catalog, supplier purchases by batch and expiry, sales (first-expired-first-out),
-returns, stock, alerts, daily report. Roles: admin, pharmacist, cashier.
+The pharmacy program on Laravel + NativePHP, built the same way as RestoPOS: one small service
+class, one API controller, plain RTL Arabic pages, SQLite, integer money in piasters.
 
-## Run on your computer (one command)
-Needs Python 3.10 or newer (https://www.python.org/downloads/).
-```bash
-git clone https://github.com/nasserkhairy93/pharmacy.git
-cd pharmacy
-python start.py        # Windows: py start.py
-```
-The first run takes about a minute: it creates `.venv`, installs packages, creates a local SQLite database (`pharmacy.db`),
-loads about 25,000 drugs, and creates the admin user. The login (`admin` + a random password) is printed once and saved in `.local.env`.
-Then open http://localhost:8000. The next runs start in a few seconds. API docs: http://localhost:8000/docs
+This branch (`laravel`) has the Laravel app at the repository root. The Python/FastAPI version it
+was ported from (`backend/`, `frontend/`, `start.py`) is not in this branch; it is on `main` and in
+the history.
 
-Screens (Arabic, right to left): home, sell (with discount and print), buy from supplier, returns, stock with batches and history,
-alerts (expired / near expiry / low), drugs, users. Cashier sees sell/returns/stock/alerts; pharmacist adds purchases, drugs, adjustments;
-admin adds users.
+## What it does
 
-Your data lives in `pharmacy.db`. Back it up by copying that file while the app is stopped.
+| Area | Behaviour |
+| --- | --- |
+| Catalog | 25,090 drugs from `data/drug_catalog.csv.gz`, Arabic/English/ingredient search, barcode, min stock, strips per box |
+| Search | Tolerates how people actually type: `بنادول` finds `بانادول`, `اوجمنتين` finds `أوجمنتين`, Arabic-Indic digits and diacritics are ignored |
+| Purchases | One supplier invoice, many batches, each with its own expiry and cost |
+| Sales | FEFO: the batch that expires first is sold first, an expired batch is never sold, overselling is refused |
+| Returns | Customer return is capped by what was sold and not yet returned, and goes back into the same batch; supplier return is capped by the batch |
+| Stock | Batches, movement ledger, stocktake adjustment (needs a reason, records the difference) |
+| Alerts | Expired, near expiry (days in settings), low stock (at or below min stock) |
+| Reports | Day report: revenue, cost, profit, invoices; recent invoices on the home screen |
+| Roles | admin / pharmacist / cashier, one permission map, the last admin cannot be demoted |
+| Opening stock | Excel import with a preview and a review report; nothing is imported until `--commit` |
+| Printing | 80mm receipt in the browser print dialog |
+| Phone scanner | The phone camera reads barcodes on the sell and buy screens over the local network |
 
-## Load opening stock from Excel
-Put the sheet in the pharmacy folder (for example `stock.xlsx`), stop the program, then:
-```bash
-python start.py --import-stock stock.xlsx             # preview only, writes stock_import_report.xlsx in backend/
-python start.py --import-stock stock.xlsx --commit    # imports the matched rows as one purchase "OPENING-STOCK"
-```
-Quantities are stored in strips; each drug remembers its strips per box, and the sell screen can sell a box or single strips. Items not matched to the catalog are skipped and listed in the report
-(sheet `review`; fill its `drug_id` column and run again with `--fixed backend/stock_import_report.xlsx` to add them).
-It refuses to run twice. Column layout is in `backend/scripts/import_stock.py`.
+## First run
 
-## Use your phone as a barcode scanner
-No barcode reader needed: the phone camera scans, and the sale goes into the program on your computer.
-1. Computer and phone on the **same Wi-Fi**.
-2. On the computer run `python start.py --phone` (Windows: `py start.py --phone`). It prints a link like `https://192.168.1.20:8443` and a QR code.
-   If Windows asks about the firewall, choose **Allow** (private network).
-3. On the phone, scan the QR code or type the link. The browser warns about the certificate (the program makes its own, on your computer): tap **Advanced / Show details**, then **Continue**. Do this once.
-4. Log in on the phone, open **بيع** (Sell), tap **📷 مسح باركود**, allow the camera, point it at the box. Each scan adds the drug to the invoice (same box again = +1). Finish the sale on the phone or on the computer screen (open the same invoice screen, data is shared).
-5. First time a box is scanned the program does not know it: choose the drug from the list once (pharmacist or admin), and the barcode is saved. After that it is recognised instantly.
-You can also type a barcode number in the scanner box. The same 📷 button is in every drug search (buy, returns, stock, drugs).
-
-Notes: the phone address changes if your router gives the computer a new IP; just run the command again and use the new link. The invoice cart is kept in each device's screen, so finish the sale on the device you scanned on.
-
-## Run with Docker (PostgreSQL)
-```bash
-cp .env.example .env      # edit the three values
-docker compose up --build
-docker compose exec api python -m scripts.import_catalog /data/drug_catalog.csv.gz
-```
-Then open http://localhost:8000 and sign in as `admin` with `ADMIN_PASSWORD`. (Docker setup is untested so far.)
-
-## Tests
-```bash
-cd backend && pip install -r requirements-dev.txt && pytest -q
+```sh
+composer install
+cp .env.example .env
+php artisan key:generate
+touch database/pharmacy.sqlite      # or point DB_DATABASE at your own file
+php artisan migrate
+php artisan pharmacy:init           # loads the catalog, creates the admin, prints the password once
 ```
 
-## Docs
-[Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md) · [API](docs/API.md)
+`pharmacy:init` reads `data/drug_catalog.csv.gz` by default (`--catalog=` to change it,
+`--skip-catalog` to skip, `--password=` to choose the password).
 
-`index.html` (repo root) is the first standalone version (data stays in the browser). It is separate from the new app.
+Run it:
+
+```sh
+php artisan pharmacy:serve                  # http://127.0.0.1:8150
+php artisan pharmacy:serve --phone          # plus https://<lan-ip>:8443 for a phone on the same Wi-Fi
+```
+
+The phone needs https to use its camera, so `--phone` makes a self-signed certificate for the
+machine's own network address and puts a small TLS proxy in front of the same app. The phone shows a
+certificate warning once: Advanced → Proceed. The settings screen shows the address and a QR code.
+Without https the scanner still accepts a typed barcode.
+
+## Opening stock from the pharmacy's Excel sheet
+
+```sh
+php artisan pharmacy:import-stock /path/to/sheet.xlsx            # preview only, writes a report
+php artisan pharmacy:import-stock /path/to/sheet.xlsx --commit   # imports the confident rows
+```
+
+The sheet columns are the ones the pharmacy already uses: B item name, C whole boxes, D loose strips,
+E total strips, F box price, G strip price, I expiry, J note. Quantities are strips. Selling prices
+are never changed by an import. The preview writes `storage/app/imports/stock_import_report.xlsx`
+with two sheets: `matched` (what will be imported) and `review` (rows that need a decision, with
+candidate drug ids). Fill the `drug_id` column for a row, then commit with `--fixed=report.xlsx`.
+Opening stock can only be imported once (`OPENING-STOCK`); a second attempt is refused.
+
+## Tests and QA
+
+```sh
+php artisan test                    # feature tests: sales rules, returns, stock, alerts, day report,
+                                    # catalog search, roles, users, settings, Excel import
+BASE=http://127.0.0.1:8150 OUT=/tmp/shots node qa/screens.cjs   # real Chrome, screenshots of every screen
+```
+
+The Excel tests build their own small sheet; the real pharmacy sheet is never part of this folder.
+
+## Not done here
+
+- The Windows build (`php artisan native:build`) and the installer were not produced or tested on a
+  real Windows machine; only the Laravel app was run and tested (Linux, Chrome).
+- Receipt printing is the browser's print dialog. The RestoPOS printer bridge (dual printers,
+  direct ESC/POS) is not wired into this app yet.
+- No backups, no multi-branch, no insurance/customer accounts.
+
+## Data safety
+
+`.env`, `*.sqlite`, `storage/logs`, `storage/app/imports`, `storage/app/certs`, `vendor` and
+`node_modules` are ignored. The pharmacy's real stock sheet and its generated report must never be
+committed.

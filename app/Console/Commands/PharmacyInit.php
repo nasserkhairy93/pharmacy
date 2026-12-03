@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
  * First run: load the drug catalog and create the admin user.
  *
  *   php artisan pharmacy:init
- *   php artisan pharmacy:init --catalog=../data/drug_catalog.csv.gz --password=...
+ *   php artisan pharmacy:init --catalog=data/drug_catalog.csv.gz --password=...
  *
  * The password is printed once. It is not stored anywhere, so write it down or pass your own.
  */
@@ -22,7 +22,7 @@ class PharmacyInit extends Command
 
     public function handle(Pharmacy $ph): int
     {
-        $catalog = $this->option('catalog') ?: base_path('../data/drug_catalog.csv.gz');
+        $catalog = $this->option('catalog') ?: base_path('data/drug_catalog.csv.gz');
         if (!$this->option('skip-catalog')) {
             if (!is_file($catalog)) {
                 $this->warn('Catalog file not found: ' . $catalog . ' (skip with --skip-catalog)');
