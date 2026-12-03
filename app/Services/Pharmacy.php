@@ -743,8 +743,10 @@ class Pharmacy
     }
 
     /**
-     * What to order: every active drug at or under its minimum, with a suggested quantity built
-     * from what actually sold in the last $days days, covering $coverDays ahead.
+     * What to order: every drug the shop actually carries that is at or under its minimum, with a
+     * suggested quantity built from what actually sold in the last $days days, covering $coverDays
+     * ahead. A drug with no batch and no movement has never been stocked here (the catalog is
+     * 25,000 items), so it is not something to order.
      */
     public function reorderSuggest(int $days = 30, int $coverDays = 14): array
     {
@@ -755,9 +757,12 @@ class Pharmacy
                 SELECT d.id, d.name_en, d.name_ar, d.min_stock, d.price_cents,
                        COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty,
                        COALESCE((SELECT SUM(-m.qty) FROM stock_movements m
-                                 WHERE m.drug_id=d.id AND m.type='sale' AND m.at >= ?),0) sold
+                                 WHERE m.drug_id=d.id AND m.type='sale' AND m.at >= ?),0) sold,
+                       (CASE WHEN EXISTS(SELECT 1 FROM batches cb WHERE cb.drug_id=d.id)
+                              OR EXISTS(SELECT 1 FROM stock_movements cm WHERE cm.drug_id=d.id)
+                             THEN 1 ELSE 0 END) carried
                 FROM drugs d WHERE d.active=1) t
-            WHERE t.qty <= t.min_stock
+            WHERE t.qty <= t.min_stock AND t.carried=1
             ORDER BY (CAST(t.sold AS REAL) / t.min_stock) DESC, t.qty", [$since]);
         $out = [];
         foreach ($rows as $r) {

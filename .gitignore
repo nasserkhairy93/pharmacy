@@ -38,3 +38,7 @@ Thumbs.db
 /storage/app/backups
 /.certs
 /qa/shots
+
+# NativePHP build output
+/nativephp
+/nativephp_debug.json

@@ -44,6 +44,16 @@ class ReorderTest extends PharmacyBase
         $this->assertSame(3, $rows[0]['suggest'], 'minimum 4 minus the 1 on the shelf');
     }
 
+    public function test_a_catalog_drug_that_was_never_stocked_is_not_suggested(): void
+    {
+        $this->admin();
+        // the catalog loads 25,000 drugs at a default minimum of 5; none of them is stocked yet
+        $this->drug('AMOXIL 500 CAPS', 3000, ['min_stock' => 5]);
+        $this->drug('ZINNAT 250 TAB', 4000, ['min_stock' => 5]);
+
+        $this->assertSame([], $this->api('reorder')['rows'], 'nothing carried, nothing to order');
+    }
+
     public function test_a_cashier_can_see_the_order_suggestion(): void
     {
         $this->admin();
