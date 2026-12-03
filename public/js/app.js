@@ -655,6 +655,18 @@ async function settingsView() {
       <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ</button></div>
     </div>
     <div class="card" style="max-width:720px">
+      <h2>النسخ الاحتياطي</h2>
+      <div class="muted small">البرنامج بياخد نسخة من البيانات لوحده أول ما حد يفتحه كل يوم. النسخة ملف واحد سليم بيتفتح ويتفحص قبل ما تتحفظ.</div>
+      <div class="row" style="margin-top:10px">
+        <button class="b pri" id="bkGo">نسخة احتياطية الآن</button>
+        <span class="spacer"></span>
+        <span class="muted small" id="bkdir" dir="ltr"></span>
+      </div>
+      <div id="bkrows" style="margin-top:10px" class="muted small">...</div>
+      <div class="muted small" style="margin-top:10px">الاستعادة من سطر الأوامر (والبرنامج مقفول):
+        <code dir="ltr">php artisan pharmacy:backups</code> تشوف النسخ، و<code dir="ltr">php artisan pharmacy:restore &lt;file&gt;</code> ترجّع نسخة. البرنامج بيحتفظ بالنسخة القديمة قبل الاستعادة.</div>
+    </div>
+    <div class="card" style="max-width:720px">
       <h2>مسح الباركود بالموبايل</h2>
       <div id="phonebox" class="muted small">...</div>
     </div>
@@ -669,6 +681,20 @@ async function settingsView() {
     S.settings = await api('settings_save', { near_expiry_days: $('sed').value, max_discount_pct: $('sdisc').value });
     toast('تم الحفظ', 'ok');
   });
+  const loadBackups = async () => {
+    const r = await run(() => api('backups'));
+    if (!r) return;
+    $('bkdir').textContent = 'المكان: ' + r.dir;
+    $('bkrows').innerHTML = r.rows.length ? `<table><thead><tr><th>النسخة</th><th>الوقت</th><th class="num">الحجم</th></tr></thead><tbody>
+      ${r.rows.slice(0, 8).map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.at)}</td><td class="num">${(x.bytes / 1048576).toFixed(1)} MB</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش نسخ لسه. اضغط نسخة احتياطية الآن.</div>';
+  };
+  $('bkGo').onclick = () => run(async () => {
+    const r = await api('backup_now');
+    toast('تمت النسخة: ' + r.name, 'ok');
+    loadBackups();
+  });
+  loadBackups();
   api('phone_info').then((p) => {
     const box = $('phonebox');
     if (!box) return;

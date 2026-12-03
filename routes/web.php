@@ -1,9 +1,10 @@
 <?php
 
 use App\Http\Controllers\ApiController;
+use App\Http\Middleware\EnsureDailyBackup;
 use Illuminate\Support\Facades\Route;
 
-Route::view('/', 'app');
+Route::view('/', 'app')->middleware(EnsureDailyBackup::class);
 
 Route::prefix('api')->group(function () {
     Route::post('login', [ApiController::class, 'login']);

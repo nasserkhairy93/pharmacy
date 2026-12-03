@@ -28,11 +28,13 @@ Thumbs.db
 
 # the pharmacy's own data never goes into git
 *.sqlite
+*.before-restore-*
 *.sqlite-journal
 *.sqlite-shm
 *.sqlite-wal
 /storage/app/imports
 /storage/app/certs
 /storage/app/phone.json
+/storage/app/backups
 /.certs
 /qa/shots

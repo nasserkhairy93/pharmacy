@@ -26,6 +26,7 @@ class ApiController extends Controller
         'users' => 'users', 'user_save' => 'users', 'change_password' => null,
         'settings' => null, 'settings_save' => 'users', 'phone_info' => null,
         'import_preview' => 'purchase', 'import_commit' => 'purchase',
+        'backups' => 'users', 'backup_now' => 'users',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -135,6 +136,17 @@ class ApiController extends Controller
         }
     }
 
+    /** Take a backup from the settings screen and log who asked for it. */
+    private function backupNow(array $u): array
+    {
+        $backup = app(\App\Services\Backup::class);
+        $made = $backup->create();
+        $backup->prune((int) (config('pharmacy.backup_keep') ?: 14));
+        app(Pharmacy::class)->audit((int) $u['id'], 'backup', $made['name'] . ' ' . $made['bytes'] . ' bytes');
+
+        return $made;
+    }
+
     private function dispatch(string $action, array $b, array $u, Pharmacy $ph, StockImport $import): array
     {
         $id = fn () => (int) ($b['id'] ?? 0);
@@ -179,6 +191,9 @@ class ApiController extends Controller
 
             case 'import_preview': return $import->preview((string) ($b['file'] ?? ''));
             case 'import_commit': return $import->commit((string) ($b['file'] ?? ''), (string) ($b['fixed'] ?? ''), $u);
+
+            case 'backups': return ['rows' => app(\App\Services\Backup::class)->all(), 'dir' => app(\App\Services\Backup::class)->dir()];
+            case 'backup_now': return $this->backupNow($u);
         }
 
         throw new PharmacyException('Unknown action', 404);
