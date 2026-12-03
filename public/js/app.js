@@ -639,6 +639,20 @@ async function drugStock(drugId) {
 
 const typeName = (t) => ({ purchase: 'شراء', sale: 'بيع', customer_return: 'مرتجع عميل', supplier_return: 'مرتجع مورد', adjustment: 'تسوية جرد' }[t] || t);
 
+const FORM_AR = { tab: 'أقراص', cap: 'كبسول', syrup: 'شراب', susp: 'معلق', inj: 'حقن', amp: 'أمبول', vial: 'فيال',
+  supp: 'لبوس', cream: 'كريم', oint: 'مرهم', gel: 'جل', drops: 'قطرة', spray: 'سبراي', sachet: 'أكياس', lotion: 'لوشن',
+  sol: 'محلول', shampoo: 'شامبو', mouthwash: 'غسول فم', powder: 'بودرة', inhaler: 'بخاخة', patch: 'لاصقة', soap: 'صابون' };
+const formAr = (k) => FORM_AR[k] || k || '';
+
+/* The form, pack and strength read from the item name, when the shop has filled them in. */
+function drugMeta(d) {
+  const bits = [];
+  if (d.form) bits.push(formAr(d.form));
+  if (d.pack_size) bits.push(`${d.pack_size} ${d.pack_unit || ''}`.trim());
+  if (d.strength) bits.push(d.strength);
+  return bits.length ? `<br><small class="muted">${bits.map(esc).join(' · ')}</small>` : '';
+}
+
 function adjustDlg(batchId, current) {
   modal(`<h3 style="margin-top:0">تسوية جرد</h3>
     <div class="muted small">الرصيد الحالي: ${current}</div>
@@ -818,7 +832,7 @@ async function drugsView() {
   $('main').innerHTML = `
     <div class="card">
       <div class="row"><h2 style="margin:0">الأصناف</h2><span class="spacer"></span>
-        ${can('drugs_edit') ? '<button class="b pri" onclick="drugForm()">+ صنف جديد</button>' : ''}</div>
+        ${can('drugs_edit') ? '<button class="b" onclick="deriveDlg()">تعبئة الشكل والحجم</button> <button class="b pri" onclick="drugForm()">+ صنف جديد</button>' : ''}</div>
       <input id="dq" placeholder="بحث بالاسم أو المادة الفعالة أو الباركود" style="margin-top:10px" autocomplete="off">
       <div id="drows" style="margin-top:10px" class="muted">...</div>
     </div>`;
@@ -826,13 +840,55 @@ async function drugsView() {
     const r = await run(() => api('drugs', { q: $('dq').value.trim(), limit: 50 }));
     if (!r) return;
     $('drows').innerHTML = r.rows.length ? `<table><thead><tr><th>الاسم</th><th>المادة الفعالة</th><th>الشركة</th><th class="num">السعر</th><th>باركود</th><th></th></tr></thead><tbody>
-      ${r.rows.map((d) => `<tr><td>${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar)}</small></td><td class="small">${esc(d.active_ingredient)}</td>
+      ${r.rows.map((d) => `<tr><td>${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar)}</small>${drugMeta(d)}</td><td class="small">${esc(d.active_ingredient)}</td>
         <td class="small">${esc(d.manufacturer)}</td><td class="num">${money(d.price)}</td><td class="small">${esc(d.barcode || '—')}</td>
         <td><button class="sm" onclick="altDlg(${d.id})">بدائل</button> ${can('drugs_edit') ? `<button class="sm" onclick="drugForm(${d.id})">تعديل</button>` : ''}</td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">مفيش نتائج</div>';
   };
   $('dq').oninput = debounce(load, 250);
   load();
+}
+
+/* Fill dosage form, pack size and strength from the item names, after showing what changes. */
+async function deriveDlg() {
+  const r = await run(() => api('catalog_review', { limit: 100 }));
+  if (!r) return;
+  const was = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
+  const cell = (x, f, fmt) => (x.fields.includes(f)
+    ? `<b>${fmt(x.after)}</b><br><small class="muted">كان: ${fmt(x.before)}</small>`
+    : `<span class="muted">${fmt(x.before)}</span>`);
+  const fForm = (o) => (o.dosage_form ? formAr(o.dosage_form) : '—');
+  const fPack = (o) => (o.pack_size ? `${o.pack_size} ${o.pack_unit || ''}`.trim() : '—');
+  const fStr = (o) => was(o.strength);
+  const line = (x) => `<tr><td>${esc(x.name_en)}</td><td class="small">${cell(x, 'dosage_form', fForm)}</td>
+    <td class="small">${cell(x, 'pack_size', fPack)}</td><td class="small">${cell(x, 'strength', fStr)}</td></tr>`;
+  modal(`<h3 style="margin-top:0">تعبئة الشكل والحجم والتركيز</h3>
+    <div class="muted small">بنقرا الشكل (أقراص/شراب/حقن) وحجم العلبة والتركيز من اسم الصنف. دي معاينة بس، مفيش حاجة اتسجلت لسه.</div>
+    <div class="row" style="margin-top:10px"><span class="chip">اتفحص ${r.scanned}</span>
+      <span class="chip warn">هيتغير ${r.changed}</span>
+      <span class="chip">شكل ${r.by_field.dosage_form}</span>
+      <span class="chip">حجم ${r.by_field.pack_size}</span>
+      <span class="chip">تركيز ${r.by_field.strength}</span>
+      <span class="chip bad">الاسم مفيهوش شكل ${r.no_form}</span></div>
+    ${r.rows.length ? `<table style="margin-top:10px"><thead><tr><th>الصنف</th><th>الشكل</th><th>العلبة</th><th>التركيز</th></tr></thead><tbody>
+      ${r.rows.map(line).join('')}</tbody></table>
+      ${r.changed > r.rows.length ? `<div class="muted small">ودي أول ${r.rows.length} من ${r.changed}.</div>` : ''}`
+    : '<div class="muted" style="margin-top:10px">كل الأصناف متعبّية، مفيش حاجة تتغير.</div>'}
+    <div class="row" style="margin-top:12px">${r.changed ? '<button class="b pri" id="dvGo">طبق على الكل</button>' : ''}
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+  if (!r.changed) return;
+  $('dvGo').onclick = () => {
+    modal(`<h3 style="margin-top:0">تأكيد التعبئة</h3>
+      <div class="muted">هيتغير ${r.changed} صنف من ${r.scanned}. المخزون والتشغيلات والفواتير مش هيتلمسوا.</div>
+      <div class="row" style="margin-top:12px"><button class="b pri" id="dvYes">أيوه، احفظ</button>
+        <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+    $('dvYes').onclick = () => run(async () => {
+      const res = await api('catalog_apply');
+      closeModal();
+      toast(`اتعبّى ${res.updated} صنف`, 'ok');
+      drugsView();
+    });
+  };
 }
 
 async function altDlg(id) {

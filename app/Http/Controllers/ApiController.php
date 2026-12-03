@@ -33,6 +33,7 @@ class ApiController extends Controller
         'recent_items' => null,
         'alternatives' => null, 'price_history' => null, 'reorder' => null,
         'count_sheet' => 'adjust', 'count_apply' => 'adjust',
+        'catalog_review' => 'drugs_edit', 'catalog_apply' => 'drugs_edit',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -168,6 +169,8 @@ class ApiController extends Controller
             case 'reorder': return ['rows' => $ph->reorderSuggest((int) ($b['days'] ?? 30), (int) ($b['cover'] ?? 14))];
             case 'count_sheet': return ['rows' => $ph->countSheet((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 300), $ph->seesCost($u))];
             case 'count_apply': return $ph->countApply($b, $u);
+            case 'catalog_review': return $ph->derivePreview((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 200));
+            case 'catalog_apply': return $ph->deriveApply($u);
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 

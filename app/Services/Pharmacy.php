@@ -300,6 +300,8 @@ class Pharmacy
             'active_ingredient' => $r->active_ingredient, 'manufacturer' => $r->manufacturer,
             'barcode' => $r->barcode, 'price' => (int) $r->price_cents, 'min_stock' => (int) $r->min_stock,
             'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
+            'form' => $r->dosage_form ?? null, 'pack_size' => $r->pack_size === null ? null : (int) $r->pack_size,
+            'pack_unit' => $r->pack_unit ?? null, 'strength' => $r->strength ?? null,
             'active' => (int) $r->active];
     }
 
@@ -769,6 +771,88 @@ class Pharmacy
         }
 
         return $out;
+    }
+
+    /**
+     * What the item names say about form, pack and strength, against what is stored. Read only:
+     * the shop sees every change before any of it is written.
+     */
+    public function derivePreview(string $q = '', int $limit = 200): array
+    {
+        $limit = max(1, min($limit, 500));
+        $sql = 'SELECT id, name_en, dosage_form, pack_size, pack_unit, strength FROM drugs';
+        $args = [];
+        if ($q !== '') {
+            $sql .= ' WHERE name_en LIKE ? OR name_ar LIKE ?';
+            $args = ['%' . $q . '%', '%' . $q . '%'];
+        }
+        $byField = ['dosage_form' => 0, 'pack_size' => 0, 'pack_unit' => 0, 'strength' => 0];
+        $scanned = 0; $changed = 0; $noForm = 0; $rows = [];
+        foreach (DB::select($sql . ' ORDER BY name_en', $args) as $r) {
+            $scanned++;
+            $d = DrugName::parse($r->name_en);
+            if ($d['dosage_form'] === null) $noForm++;
+            $before = ['dosage_form' => $r->dosage_form, 'pack_size' => $r->pack_size === null ? null : (int) $r->pack_size,
+                'pack_unit' => $r->pack_unit, 'strength' => $r->strength];
+            $fields = [];
+            foreach ($byField as $f => $n) {
+                if ($d[$f] === null || (string) $d[$f] === (string) $before[$f]) continue;
+                $byField[$f]++;
+                $fields[] = $f;
+            }
+            if (!$fields) continue;
+            $changed++;
+            if (count($rows) < $limit) {
+                $rows[] = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'before' => $before,
+                    'after' => $d, 'fields' => $fields];
+            }
+        }
+
+        return ['scanned' => $scanned, 'changed' => $changed, 'by_field' => $byField,
+            'no_form' => $noForm, 'rows' => $rows];
+    }
+
+    /** Write the fields the names gave us. Stock, batches and invoices are not touched. */
+    public function deriveApply(array $me): array
+    {
+        $byField = ['dosage_form' => 0, 'pack_size' => 0, 'pack_unit' => 0, 'strength' => 0];
+        $updated = 0;
+        $batch = [];
+        foreach (DB::select('SELECT id, name_en, dosage_form, pack_size, pack_unit, strength FROM drugs') as $r) {
+            $d = DrugName::parse($r->name_en);
+            $set = [];
+            $args = [];
+            foreach ($byField as $f => $n) {
+                if ($d[$f] === null) continue;
+                $old = $f === 'pack_size' ? ($r->pack_size === null ? null : (int) $r->pack_size) : $r->$f;
+                if ((string) $d[$f] === (string) $old) continue;
+                $set[] = $f . '=?';
+                $args[] = $d[$f];
+                $byField[$f]++;
+            }
+            if (!$set) continue;
+            $args[] = (int) $r->id;
+            $batch[] = ['sql' => 'UPDATE drugs SET ' . implode(',', $set) . ' WHERE id=?', 'args' => $args];
+            $updated++;
+            if (count($batch) >= 300) {
+                $this->runBatch($batch);
+                $batch = [];
+            }
+        }
+        if ($batch) $this->runBatch($batch);
+        if ($updated > 0) {
+            $this->audit((int) $me['id'], 'catalog_derive', $updated . ' drugs filled from the name: form '
+                . $byField['dosage_form'] . ', pack ' . $byField['pack_size'] . ', strength ' . $byField['strength']);
+        }
+
+        return ['updated' => $updated, 'by_field' => $byField];
+    }
+
+    private function runBatch(array $batch): void
+    {
+        DB::transaction(function () use ($batch) {
+            foreach ($batch as $b) DB::update($b['sql'], $b['args']);
+        });
     }
 
     /**
