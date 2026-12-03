@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Services\Pharmacy;
 use App\Services\PharmacyException;
+use App\Services\FirstRun;
 use App\Services\StockImport;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -74,8 +75,16 @@ class ApiController extends Controller
         $r->session()->put('uid', (int) $u['id']);
         $r->session()->put('pwv', sha1($u['password_hash']));
         $ph->audit((int) $u['id'], 'login', '');
+        // the first sign-in is the last time the made-up admin password is ever shown
+        app(FirstRun::class)->clear();
 
         return response()->json(['user' => $ph->publicUser($u), 'settings' => $ph->settings(), 'csrf' => csrf_token()]);
+    }
+
+    /** What to show once on the login screen: the admin password made on a brand new machine. */
+    public function firstRun(FirstRun $first): JsonResponse
+    {
+        return response()->json(['credentials' => $first->pending()]);
     }
 
     /** The https address a phone on the same Wi-Fi should open (written by pharmacy:serve --phone). */

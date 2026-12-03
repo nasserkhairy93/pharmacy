@@ -65,7 +65,22 @@ function loginView() {
       <div class="err" id="loginErr"></div>
       <button class="b pri" style="width:100%;margin-top:8px">دخول</button>
     </form>
+    <div id="firstRun" hidden></div>
   </div>`;
+  // a brand new machine: the app made an admin password, and this is the only time it is shown
+  api('first-run').then((r) => {
+    const c = r && r.credentials;
+    if (!c) return;
+    const box = $('firstRun');
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = `<div class="card" style="margin-top:14px;background:#fdf8e6">
+      <div style="font-weight:700;margin-bottom:6px">أول تشغيل: دي بيانات الدخول</div>
+      <div>اسم المستخدم: <b>${esc(c.username)}</b></div>
+      <div>كلمة المرور: <b dir="ltr" style="font-family:monospace">${esc(c.password)}</b></div>
+      <div class="sub" style="margin-top:6px">اكتبها في الخانات فوق، وبعد ما تدخل غيّرها من "حسابي". مش هتظهر تاني.</div>
+    </div>`;
+  }).catch(() => {});
   $('loginForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;

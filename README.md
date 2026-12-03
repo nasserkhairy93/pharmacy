@@ -96,10 +96,24 @@ What is verified and what is not (as of this commit):
   `resources/build/php/php.exe`.
 - Not verified: the installer was never run on a real Windows machine, the build is unsigned (Windows
   SmartScreen warns on first run), and the first-launch database bootstrap below is still missing.
-- Still missing before this can be handed over as a desktop app: on first launch nothing creates the
-  SQLite schema, loads the catalog or creates the admin user. That has to happen in
-  `NativeAppServiceProvider::boot()` before the window opens, and the first admin password has to be
-  shown once on the login screen. Until then the desktop build starts against an empty database.
+- First launch on a new machine is handled: `NativeAppServiceProvider::boot()` calls
+  `App\Services\FirstRun`, which creates the schema, loads the catalog, makes an admin and keeps its
+  password for the login screen to show once. After the first sign-in the password is deleted from
+  the database. Tested as logic (`tests/Feature/FirstRunTest.php`) and checked on the login screen in
+  Chrome; it has not yet run inside the Electron window on Windows.
+
+## Windows, by hand (the web version)
+
+Two batch files do the whole setup and start on Windows. They are **not tested on a real Windows
+machine** (only the commands inside them were run here, on Linux):
+
+- `windows\setup.bat` - checks PHP, downloads `composer.phar`, `composer install`, makes `.env`,
+  generates the key, creates `database\pharmacy.sqlite`, migrates, runs `pharmacy:init` (which
+  prints the admin password once).
+- `windows\pharmacy.bat` - opens http://127.0.0.1:8150 and runs `php artisan pharmacy:serve`.
+
+PHP 8.3+ must be installed first (https://windows.php.net/download/, unzip to `C:\php`, add it to
+PATH) with `openssl`, `pdo_sqlite`, `mbstring`, `fileinfo`, `zip` and `curl` enabled in `php.ini`.
 
 ## Not done here
 
