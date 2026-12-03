@@ -31,7 +31,8 @@ class ApiController extends Controller
         'shift_current' => 'sell', 'shift_close' => 'sell',
         'hold_save' => 'sell', 'holds' => 'sell', 'hold_take' => 'sell', 'hold_delete' => 'sell',
         'recent_items' => null,
-        'alternatives' => null, 'price_history' => null,
+        'alternatives' => null, 'price_history' => null, 'reorder' => null,
+        'count_sheet' => 'adjust', 'count_apply' => 'adjust',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -164,6 +165,9 @@ class ApiController extends Controller
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
             case 'alternatives': return ['rows' => $ph->alternatives($id(), $ph->seesCost($u))];
             case 'price_history': return ['rows' => $ph->priceHistory($id())];
+            case 'reorder': return ['rows' => $ph->reorderSuggest((int) ($b['days'] ?? 30), (int) ($b['cover'] ?? 14))];
+            case 'count_sheet': return ['rows' => $ph->countSheet((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 300), $ph->seesCost($u))];
+            case 'count_apply': return $ph->countApply($b, $u);
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 

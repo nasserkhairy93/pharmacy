@@ -88,6 +88,7 @@ const TABS = [
   ['buy', 'شراء من مورد', 'purchase'],
   ['returns', 'مرتجعات', 'return_customer'],
   ['stock', 'المخزون', null],
+  ['count', 'الجرد', 'adjust'],
   ['alerts', 'التنبيهات', null],
   ['drugs', 'الأصناف', null],
   ['reports', 'التقارير', 'reports'],
@@ -119,7 +120,7 @@ function shell() {
 }
 
 function renderTab() {
-  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, alerts: alertsView,
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, alerts: alertsView,
     drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
   (map[S.tab] || homeView)();
 }
@@ -653,6 +654,147 @@ function adjustDlg(batchId, current) {
 /* ------------------------------------------------------------------ alerts */
 
 async function alertsView() {
+  await renderAlerts();
+  const ord = await run(() => api('reorder'));
+  if (ord) {
+    $('main').insertAdjacentHTML('beforeend', reorderCard(ord.rows));
+    const btn = $('ordPrint');
+    if (btn) btn.onclick = () => printReorder(ord.rows);
+  }
+}
+
+function printReorder(rows) {
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    <div style="text-align:center">اقتراح طلبية · ${new Date().toISOString().slice(0, 10)}</div>
+    <hr>
+    <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>اطلب</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.suggest}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+/* --------------------------------------------------------------- stocktake */
+
+let COUNT_NOTE = '';
+
+async function countView() {
+  COUNT_NOTE = '';
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">ورقة الجرد</h2><span class="spacer"></span>
+        <input id="ctq" placeholder="بحث في الأصناف" style="max-width:260px">
+        <button class="b" id="ctPrint">طباعة ورقة فاضية</button></div>
+      <div class="muted small" style="margin-top:6px">اكتب الكمية اللي عدّيتها قدام كل تشغيلة. اللي تسيبه فاضي مش هيتغيّر، والفرق يتسجّل تسوية جرد باسمك.</div>
+      <div id="ctrows" style="margin-top:10px" class="muted">...</div>
+    </div>
+    <div class="card" id="ctsum" style="display:none"></div>`;
+
+  let rows = [];
+
+  const sum = () => {
+    const boxes = Array.from(document.querySelectorAll('.ctc')).filter((x) => x.value !== '');
+    let gain = 0, loss = 0, value = 0, diffs = 0;
+    boxes.forEach((x) => {
+      const d = Number(x.value) - Number(x.dataset.qty);
+      if (!Number.isFinite(d) || d === 0) return;
+      diffs++;
+      value += d * Number(x.dataset.cost || 0);
+      if (d > 0) gain += d; else loss -= d;
+    });
+    const box = $('ctsum');
+    if (!boxes.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = 'block';
+    box.innerHTML = `<div class="row"><h2 style="margin:0">نتيجة العدّ</h2><span class="spacer"></span>
+        <span class="muted">عدّيت ${boxes.length} تشغيلة · ${diffs} فيها فرق</span></div>
+      <div class="row" style="margin-top:8px"><span class="chip warn">زيادة ${gain}</span><span class="chip bad">نقص ${loss}</span>
+        <span class="muted">قيمة الفرق ${money(value)} ج.م</span></div>
+      <label>ملاحظة على الجرد (اختياري)</label><input id="ctNote" placeholder="مثال: جرد رفّ الأدوية">
+      <div class="row" style="margin-top:10px"><button class="b pri" id="ctGo">حفظ الفروق</button>
+        <button class="b" id="ctClear">تفريغ العدّ</button></div>`;
+    $('ctNote').value = COUNT_NOTE;
+    $('ctNote').oninput = (e) => { COUNT_NOTE = e.target.value; };
+    $('ctGo').onclick = () => confirmCount(boxes);
+    $('ctClear').onclick = () => { document.querySelectorAll('.ctc').forEach((x) => { x.value = ''; }); sum(); };
+  };
+
+  const load = async () => {
+    const r = await run(() => api('count_sheet', { q: $('ctq').value.trim(), limit: 300 }));
+    if (!r) return;
+    rows = r.rows;
+    const line = (d, b, first) => `<tr>
+      <td>${first ? `${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar || '')}</small>` : ''}</td>
+      <td>${esc(b.batch_no)}</td><td>${esc(b.expiry)}</td><td class="num">${b.qty_on_hand}</td>
+      <td class="num"><input class="ctc" data-batch="${b.id}" data-qty="${b.qty_on_hand}" data-cost="${b.cost_price ?? 0}"
+        data-name="${esc(d.name_en)}" data-batchno="${esc(b.batch_no)}" type="number" min="0" inputmode="numeric" style="width:88px"></td></tr>`;
+    $('ctrows').innerHTML = rows.length ? `<table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th class="num">النظام</th><th class="num">العدّ</th></tr></thead><tbody>
+      ${rows.map((d) => d.batches.length
+        ? d.batches.map((b, i) => line(d, b, i === 0)).join('')
+        : `<tr><td>${esc(d.name_en)}<br><small class="muted">${esc(d.name_ar || '')}</small></td><td colspan="2" class="muted">مفيش تشغيلة</td>
+             <td class="num">0</td><td class="muted small">سجّله بفاتورة شراء</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">مفيش أصناف مطابقة.</div>';
+    $('ctrows').oninput = sum;
+    $('ctPrint').onclick = () => printCount(rows);
+    sum();
+  };
+
+  $('ctq').oninput = debounce(load, 250);
+  load();
+}
+
+function confirmCount(boxes) {
+  const diffs = boxes.filter((x) => Number(x.value) !== Number(x.dataset.qty));
+  if (!diffs.length) { toast('العدّ مطابق للنظام، مفيش فروق', 'ok'); return; }
+  modal(`<h3 style="margin-top:0">تأكيد الجرد</h3>
+    <div class="muted small">هيتسجّل ${diffs.length} تسوية على المخزون، كل واحدة بحركة جرد باسمك.</div>
+    <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>التشغيلة</th><th class="num">النظام</th><th class="num">العدّ</th><th class="num">الفرق</th></tr></thead><tbody>
+    ${diffs.slice(0, 20).map((x) => `<tr><td>${esc(x.dataset.name)}</td><td>${esc(x.dataset.batchno)}</td>
+      <td class="num">${x.dataset.qty}</td><td class="num">${x.value}</td>
+      <td class="num">${Number(x.value) - Number(x.dataset.qty) > 0 ? '+' : ''}${Number(x.value) - Number(x.dataset.qty)}</td></tr>`).join('')}
+    </tbody></table>
+    ${diffs.length > 20 ? `<div class="muted small">و${diffs.length - 20} سطر كمان</div>` : ''}
+    <div class="row" style="margin-top:12px"><button class="b pri" id="ctYes">تأكيد الحفظ</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('ctYes').onclick = () => run(async () => {
+    const lines = boxes.map((x) => ({ batch_id: Number(x.dataset.batch), counted_qty: Number(x.value) }));
+    const r = await api('count_apply', { lines, note: COUNT_NOTE });
+    closeModal();
+    toast(r.adjusted ? `اتسجّل ${r.adjusted} فرق` : 'مفيش فروق تتسجّل', 'ok');
+    countView();
+  });
+}
+
+function printCount(rows) {
+  const lines = [];
+  rows.forEach((d) => {
+    if (!d.batches.length) {
+      lines.push(`<tr><td>${esc(d.name_en)}</td><td>-</td><td class="num">0</td><td></td></tr>`);
+    }
+    d.batches.forEach((b) => lines.push(`<tr><td>${esc(d.name_en)}</td><td>${esc(b.batch_no)} · ${esc(b.expiry)}</td>
+      <td class="num">${b.qty_on_hand}</td><td></td></tr>`));
+  });
+  $('print').innerHTML = `<div style="font-family:Tahoma;font-size:11px;padding:3mm">
+    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    <div style="text-align:center">ورقة جرد · ${new Date().toISOString().slice(0, 10)}</div>
+    <div style="text-align:center;font-size:10px">اكتب الكمية الفعلية في الخانة الفاضية</div><hr>
+    <table style="width:100%;font-size:10px"><thead><tr><th>الصنف</th><th>التشغيلة · الصلاحية</th><th>النظام</th><th>العدّ</th></tr></thead><tbody>
+      ${lines.join('')}</tbody></table></div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+/* What to order: short items, with a quantity built from the last 30 days of sales. */
+function reorderCard(rows) {
+  if (!rows.length) return '';
+  return `<div class="card"><div class="row"><h2 style="margin:0">اقتراح الطلبية <span class="chip warn">${rows.length}</span></h2>
+      <span class="spacer"></span><button class="b" id="ordPrint">طباعة</button></div>
+    <div class="muted small">الكمية المقترحة = مبيعات آخر 30 يوم على أساس تغطية 14 يوم + الحد الأدنى − الموجود.</div>
+    <table style="margin-top:10px"><thead><tr><th>الصنف</th><th class="num">الموجود</th><th class="num">الحد الأدنى</th><th class="num">اتباع 30 يوم</th><th class="num">اطلب</th></tr></thead><tbody>
+    ${rows.slice(0, 60).map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+      <td class="num">${x.qty}</td><td class="num">${x.min_stock}</td><td class="num">${x.sold}</td><td class="num"><b>${x.suggest}</b></td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+async function renderAlerts() {
   const a = await run(() => api('alerts'));
   if (!a) return;
   const rows = (list, kind) => list.length ? `<table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th class="num">المتاح</th><th></th></tr></thead><tbody>

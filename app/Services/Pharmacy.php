@@ -740,6 +740,120 @@ class Pharmacy
         return ['id' => $id, 'deleted' => true];
     }
 
+    /**
+     * What to order: every active drug at or under its minimum, with a suggested quantity built
+     * from what actually sold in the last $days days, covering $coverDays ahead.
+     */
+    public function reorderSuggest(int $days = 30, int $coverDays = 14): array
+    {
+        $days = max(1, min($days, 365));
+        $coverDays = max(1, min($coverDays, 120));
+        $since = date('Y-m-d', strtotime(self::today() . ' -' . $days . ' days')) . ' 00:00:00';
+        $rows = DB::select("SELECT * FROM (
+                SELECT d.id, d.name_en, d.name_ar, d.min_stock, d.price_cents,
+                       COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty,
+                       COALESCE((SELECT SUM(-m.qty) FROM stock_movements m
+                                 WHERE m.drug_id=d.id AND m.type='sale' AND m.at >= ?),0) sold
+                FROM drugs d WHERE d.active=1) t
+            WHERE t.qty <= t.min_stock
+            ORDER BY (CAST(t.sold AS REAL) / t.min_stock) DESC, t.qty", [$since]);
+        $out = [];
+        foreach ($rows as $r) {
+            $perDay = (int) $r->sold / $days;
+            $need = (int) ceil($perDay * $coverDays) + (int) $r->min_stock - (int) $r->qty;
+            if ($need <= 0) continue;   // enough on the shelf for the next two weeks
+            $out[] = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+                'qty' => (int) $r->qty, 'min_stock' => (int) $r->min_stock, 'sold' => (int) $r->sold,
+                'per_day' => round($perDay, 1), 'suggest' => $need, 'price' => (int) $r->price_cents,
+                'value' => $need * (int) $r->price_cents];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The count sheet: every drug with a balance and the batches under it, so a shelf can be
+     * counted against the system on paper or on screen.
+     */
+    public function countSheet(string $q = '', int $limit = 300, bool $withCost = true): array
+    {
+        $limit = max(1, min($limit, 1000));
+        $where = 'd.active=1';
+        $args = [];
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $where .= ' AND (d.name_en LIKE ? OR d.name_ar LIKE ? OR d.barcode LIKE ?)';
+            $args = [$like, $like, $like];
+        }
+        $drugs = DB::select("SELECT d.id, d.name_en, d.name_ar, d.barcode, d.min_stock,
+                             COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
+                             FROM drugs d WHERE $where ORDER BY d.name_en LIMIT " . $limit, $args);
+        if (!$drugs) return [];
+        $ids = implode(',', array_map(fn ($r) => (int) $r->id, $drugs));
+        $batches = DB::select("SELECT id, drug_id, batch_no, expiry, qty_on_hand, cost_cents FROM batches
+                               WHERE drug_id IN ($ids) AND qty_on_hand > 0 ORDER BY drug_id, expiry");
+        $byDrug = [];
+        foreach ($batches as $b) {
+            $row = ['id' => (int) $b->id, 'batch_no' => $b->batch_no, 'expiry' => $b->expiry,
+                'qty_on_hand' => (int) $b->qty_on_hand];
+            if ($withCost) $row['cost_price'] = (int) $b->cost_cents;
+            $byDrug[(int) $b->drug_id][] = $row;
+        }
+        $out = [];
+        foreach ($drugs as $d) {
+            $id = (int) $d->id;
+            $out[] = ['id' => $id, 'name_en' => $d->name_en, 'name_ar' => $d->name_ar, 'barcode' => $d->barcode,
+                'min_stock' => (int) $d->min_stock, 'qty' => (int) $d->qty, 'batches' => $byDrug[$id] ?? []];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Post a stocktake. Every batch counted differently is adjusted in one transaction, each with
+     * its own movement, so the variance trail says what was counted and why.
+     */
+    public function countApply(array $b, array $me): array
+    {
+        $note = trim((string) ($b['note'] ?? ''));
+        $lines = $b['lines'] ?? [];
+        if (!is_array($lines)) throw new PharmacyException('Bad count lines', 422);
+        $counted = [];
+        foreach ($lines as $l) {
+            if (!is_array($l)) continue;
+            $batchId = (int) ($l['batch_id'] ?? 0);
+            $v = $l['counted_qty'] ?? null;
+            if ($batchId <= 0 || $v === null || $v === '') continue;
+            $n = (int) $v;
+            if ($n < 0) throw new PharmacyException('A counted quantity cannot be negative', 422);
+            $counted[$batchId] = $n;
+        }
+        if (!$counted) throw new PharmacyException('Enter at least one counted quantity', 422);
+        if (count($counted) > 2000) throw new PharmacyException('Too many lines in one count (2000 max)', 422);
+
+        return DB::transaction(function () use ($counted, $note, $me) {
+            $reason = 'جرد' . ($note !== '' ? ': ' . $note : '');
+            $adjusted = 0; $same = 0; $gain = 0; $loss = 0; $value = 0; $rows = [];
+            foreach ($counted as $batchId => $n) {
+                $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
+                if (!$batch) throw new PharmacyException('Batch not found: ' . $batchId, 404);
+                $diff = $n - (int) $batch->qty_on_hand;
+                if ($diff === 0) { $same++; continue; }
+                DB::update('UPDATE batches SET qty_on_hand=? WHERE id=?', [$n, $batchId]);
+                $this->move('adjustment', (int) $batch->drug_id, $batchId, $diff, 0, (int) $batch->cost_cents,
+                    'COUNT', '', $reason, null, null, null, (int) $me['id']);
+                $value += $diff * (int) $batch->cost_cents;
+                if ($diff > 0) $gain += $diff; else $loss -= $diff;
+                $adjusted++;
+                $rows[] = ['batch_id' => $batchId, 'drug_id' => (int) $batch->drug_id, 'diff' => $diff];
+            }
+            $this->audit((int) $me['id'], 'count', $reason . ' · ' . $adjusted . ' adjusted, ' . $gain . ' found, ' . $loss . ' missing');
+
+            return ['adjusted' => $adjusted, 'unchanged' => $same, 'gain' => $gain, 'loss' => $loss,
+                'value' => $value, 'rows' => $rows];
+        });
+    }
+
     /** The drugs sold most recently, for the quick buttons above the cart. */
     public function recentItems(int $limit = 12): array
     {
