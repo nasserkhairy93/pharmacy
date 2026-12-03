@@ -29,6 +29,8 @@ class ApiController extends Controller
         'backups' => 'users', 'backup_now' => 'users',
         'report_sales' => 'reports', 'report_top' => 'reports',
         'shift_current' => 'sell', 'shift_close' => 'sell',
+        'hold_save' => 'sell', 'holds' => 'sell', 'hold_take' => 'sell', 'hold_delete' => 'sell',
+        'recent_items' => null,
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -183,6 +185,12 @@ class ApiController extends Controller
             case 'report_sales': return $ph->reportSales((string) ($b['from'] ?? ''), (string) ($b['to'] ?? ''), $ph->seesCost($u));
             case 'report_top': return ['rows' => $ph->reportTop((string) ($b['from'] ?? ''), (string) ($b['to'] ?? ''),
                 (int) ($b['limit'] ?? 20), (string) ($b['by'] ?? 'qty'), $ph->seesCost($u))];
+            case 'hold_save': return $ph->holdSave($b, $u);
+            case 'holds': return ['rows' => $ph->holds($u)];
+            case 'hold_take': return $ph->holdTake($id(), $u);
+            case 'hold_delete': return $ph->holdDelete($id(), $u);
+            case 'recent_items': return ['rows' => $ph->recentItems((int) ($b['limit'] ?? 12))];
+
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
             case 'shift_close': return $ph->shiftClose($u);
 

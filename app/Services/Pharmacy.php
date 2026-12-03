@@ -620,6 +620,92 @@ class Pharmacy
             'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned];
     }
 
+    /** Park the invoice in front of you so the next customer can be served. */
+    public function holdSave(array $b, array $me): array
+    {
+        $lines = $b['lines'] ?? [];
+        if (!is_array($lines) || !$lines) throw new PharmacyException('مفيش أصناف في الفاتورة تتعّلّق', 422);
+        $clean = [];
+        $total = 0;
+        foreach ($lines as $ln) {
+            $qty = (int) ($ln['qty'] ?? 0);
+            $drugId = (int) ($ln['drug_id'] ?? 0);
+            if ($drugId <= 0 || $qty <= 0) throw new PharmacyException('سطر في الفاتورة ناقص', 422);
+            $price = self::money($ln['price'] ?? 0);
+            $clean[] = ['drug_id' => $drugId, 'qty' => $qty, 'price' => $price,
+                'name' => (string) ($ln['name'] ?? ''), 'name_ar' => (string) ($ln['name_ar'] ?? ''),
+                'spb' => isset($ln['spb']) ? (int) $ln['spb'] : null, 'unit' => (string) ($ln['unit'] ?? '')];
+            $total += $price * $qty;
+        }
+        $name = trim((string) ($b['name'] ?? ''));
+        $id = (int) DB::table('held_invoices')->insertGetId([
+            'name' => mb_substr($name !== '' ? $name : 'فاتورة معلّقة', 0, 60),
+            'customer' => mb_substr(trim((string) ($b['customer'] ?? '')), 0, 120),
+            'lines' => json_encode($clean, JSON_UNESCAPED_UNICODE),
+            'total_cents' => $total, 'user_id' => (int) $me['id'], 'at' => self::now(),
+        ]);
+        $this->audit((int) $me['id'], 'hold', '#' . $id . ' ' . ($total / 100));
+
+        return ['id' => $id, 'name' => $name !== '' ? $name : 'فاتورة معلّقة', 'total' => $total];
+    }
+
+    /** The invoices waiting for this user (an admin sees every one of them). */
+    public function holds(array $me): array
+    {
+        $sql = 'SELECT h.*, u.full_name owner FROM held_invoices h LEFT JOIN ph_users u ON u.id=h.user_id';
+        $args = [];
+        if (!$this->can($me, 'users')) {
+            $sql .= ' WHERE h.user_id=?';
+            $args[] = (int) $me['id'];
+        }
+        $sql .= ' ORDER BY h.id DESC';
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'name' => $r->name, 'customer' => $r->customer,
+            'total' => (int) $r->total_cents, 'at' => $r->at, 'owner' => $r->owner,
+            'count' => count(json_decode((string) $r->lines, true) ?: [])], DB::select($sql, $args));
+    }
+
+    /** Take a parked invoice back: the screen gets its lines and the hold is gone. */
+    public function holdTake(int $id, array $me): array
+    {
+        $row = DB::selectOne('SELECT * FROM held_invoices WHERE id=?', [$id]);
+        if (!$row) throw new PharmacyException('الفاتورة المعلّقة مش موجودة', 404);
+        if ((int) $row->user_id !== (int) $me['id'] && !$this->can($me, 'users')) {
+            throw new PharmacyException('الفاتورة دي مش بتاعتك', 403);
+        }
+        DB::delete('DELETE FROM held_invoices WHERE id=?', [$id]);
+        $this->audit((int) $me['id'], 'hold_take', '#' . $id);
+
+        return ['id' => $id, 'name' => $row->name, 'customer' => $row->customer,
+            'lines' => json_decode((string) $row->lines, true) ?: []];
+    }
+
+    public function holdDelete(int $id, array $me): array
+    {
+        $row = DB::selectOne('SELECT * FROM held_invoices WHERE id=?', [$id]);
+        if (!$row) throw new PharmacyException('الفاتورة المعلّقة مش موجودة', 404);
+        if ((int) $row->user_id !== (int) $me['id'] && !$this->can($me, 'users')) {
+            throw new PharmacyException('الفاتورة دي مش بتاعتك', 403);
+        }
+        DB::delete('DELETE FROM held_invoices WHERE id=?', [$id]);
+        $this->audit((int) $me['id'], 'hold_delete', '#' . $id);
+
+        return ['id' => $id, 'deleted' => true];
+    }
+
+    /** The drugs sold most recently, for the quick buttons above the cart. */
+    public function recentItems(int $limit = 12): array
+    {
+        $limit = max(1, min($limit, 30));
+        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.price_cents, d.strips_per_box, MAX(m.id) last
+                            FROM stock_movements m JOIN drugs d ON d.id=m.drug_id
+                            WHERE m.type='sale' GROUP BY d.id ORDER BY last DESC LIMIT " . $limit);
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            'price' => (int) $r->price_cents, 'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box],
+            $rows);
+    }
+
     public function sales(int $limit = 50, string $q = ''): array
     {
         $sql = 'SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE 1=1';

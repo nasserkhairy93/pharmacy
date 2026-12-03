@@ -186,12 +186,18 @@ async function sellView() {
       </div>
       <div class="card">
         <div class="row"><h2 style="margin:0">الفاتورة</h2><span class="spacer"></span><span class="muted small" id="cartCount"></span></div>
+        <div id="recent" class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0 8px"></div>
         <div id="cart"></div>
         <label>العميل (اختياري)</label><input id="customer" placeholder="اسم العميل">
         <div class="inline" style="margin-top:8px">
           <div><label>خصم %${isAdmin() ? '' : ' (أقصى ' + discountCap() + '%)'}</label><input id="disc" type="number" min="0" max="${discountCap()}" step="0.5" value="0"></div>
           <div><button class="b ok" id="saveSale" style="width:100%">حفظ الفاتورة</button></div>
         </div>
+        <div class="row" style="margin-top:8px">
+          <button class="b" id="holdGo">تعليق الفاتورة</button>
+          <button class="b" id="holdsGo">المعلّقة <span id="holdCount" class="chip"></span></button>
+        </div>
+        <div class="muted small" style="margin-top:8px">F2 بحث · Enter أول نتيجة · F4 تعليق · F9 حفظ الفاتورة · Esc تفريغ البحث</div>
         <div id="totals" style="margin-top:10px"></div>
       </div>
     </div>`;
@@ -212,9 +218,26 @@ async function sellView() {
   $('unit').onchange = () => { S.unit = $('unit').value; };
   $('scanBtn').onclick = () => scanFlow((d) => { addToCart(d.id); return true; });
   $('saveSale').onclick = saveSale;
+  $('holdGo').onclick = holdInvoice;
+  $('holdsGo').onclick = holdsDlg;
+  loadRecent();
+  loadHoldCount();
   $('disc').oninput = () => {
     if (Number($('disc').value || 0) > discountCap()) toast('أقصى خصم مسموح ' + discountCap() + '%', 'warn');
     renderCart();
+  };
+  // the keyboard: a cashier works without the mouse
+  document.onkeydown = (e) => {
+    if (S.tab !== 'sell') return;
+    if (e.key === 'F2') { e.preventDefault(); if ($('q')) $('q').focus(); }
+    else if (e.key === 'F4') { e.preventDefault(); holdInvoice(); }
+    else if (e.key === 'F9') { e.preventDefault(); saveSale(); }
+    else if (e.key === 'Escape') { if ($('q')) { $('q').value = ''; $('results').innerHTML = ''; } }
+    else if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'q') {
+      e.preventDefault();
+      const first = document.querySelector('#results .r');
+      if (first) first.click();
+    }
   };
   renderCart();
 }
@@ -242,6 +265,12 @@ function cartQty(i, delta) {
   l.qty = Math.max(1, l.qty + delta);
   renderCart();
 }
+function cartSetQty(i, v) {
+  const l = S.cart[i];
+  if (!l) return;
+  l.qty = Math.max(1, Math.floor(Number(v) || 1));
+  renderCart();
+}
 function cartRemove(i) { S.cart.splice(i, 1); renderCart(); }
 function cartPrice(i, v) { S.cart[i].price = Math.round(Number(v || 0) * 100); renderCart(); }
 
@@ -252,6 +281,82 @@ function cartTotals() {
   return { gross, pct, net };
 }
 
+async function loadRecent() {
+  const box = $('recent');
+  if (!box) return;
+  const r = await run(() => api('recent_items', { limit: 10 }));
+  if (!r) return;
+  box.innerHTML = r.rows.length
+    ? `<span class="muted small">آخر الأصناف:</span> ` + r.rows.map((d) =>
+        `<button class="sm" onclick="addToCart(${d.id})" title="${esc(d.name_en)}">${esc(d.name_ar || d.name_en)}</button>`).join(' ')
+    : '';
+}
+
+async function loadHoldCount() {
+  const r = await run(() => api('holds'));
+  if (!r) return;
+  if ($('holdCount')) $('holdCount').textContent = r.rows.length ? String(r.rows.length) : '';
+}
+
+function holdInvoice() {
+  if (!S.cart.length) return toast('الفاتورة فاضية', 'bad');
+  modal(`<h3 style="margin-top:0">تعليق الفاتورة</h3>
+    <div class="muted small">الفاتورة هتتحفظ زي ما هي وتقدر ترجّعها بعد ما تخدم العميل اللي بعده.</div>
+    <label>اسم أو وصف (اختياري)</label><input id="holdName" placeholder="مثال: أبو محمد - روشتة">
+    <div class="row" style="margin-top:12px">
+      <button class="b pri" id="holdOk">علّقها</button>
+      <button class="b" onclick="closeModal()">إلغاء</button>
+    </div>`);
+  $('holdOk').onclick = () => run(async () => {
+    const r = await api('hold_save', {
+      name: $('holdName').value.trim(),
+      customer: $('customer') ? $('customer').value.trim() : '',
+      lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, price: money(l.price), name: l.name, name_ar: l.name_ar, spb: l.spb, unit: l.unit })),
+    });
+    closeModal();
+    S.cart = [];
+    if ($('disc')) $('disc').value = '0';
+    if ($('customer')) $('customer').value = '';
+    renderCart();
+    toast('اتعلقت: ' + r.name, 'ok');
+    loadHoldCount();
+  });
+}
+
+async function holdsDlg() {
+  const r = await run(() => api('holds'));
+  if (!r) return;
+  modal(`<h3 style="margin-top:0">فواتير معلّقة</h3>
+    ${r.rows.length ? `<table><thead><tr><th>الاسم</th><th>الوقت</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
+      ${r.rows.map((h) => `<tr><td>${esc(h.name)}${h.customer ? `<br><small class="muted">${esc(h.customer)}</small>` : ''}</td>
+        <td class="small">${esc((h.at || '').slice(11, 16))}</td><td class="num">${money(h.total)}</td>
+        <td><button class="sm" onclick="takeHold(${h.id})">رجّعها</button> <button class="sm" onclick="dropHold(${h.id})">✕</button></td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">مفيش فواتير معلّقة.</div>'}
+    <div class="row" style="margin-top:12px"><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+}
+
+function takeHold(id) {
+  run(async () => {
+    if (S.cart.length && !confirm('في فاتورة شغالة، نستبدلها باللي هترجّعها؟')) return;
+    const h = await api('hold_take', { id });
+    S.cart = h.lines.map((l) => ({ drug_id: l.drug_id, qty: l.qty, price: l.price, name: l.name, name_ar: l.name_ar, spb: l.spb, unit: l.unit }));
+    if ($('customer')) $('customer').value = h.customer || '';
+    closeModal();
+    renderCart();
+    loadHoldCount();
+    toast('رجعت: ' + h.name, 'ok');
+  });
+}
+
+function dropHold(id) {
+  run(async () => {
+    await api('hold_delete', { id });
+    closeModal();
+    holdsDlg();
+    loadHoldCount();
+  });
+}
+
 function renderCart() {
   const box = $('cart');
   if (!box) return;
@@ -259,7 +364,9 @@ function renderCart() {
   box.innerHTML = `<table class="cart"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
     ${S.cart.map((l, i) => `<tr>
       <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
-      <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button> ${l.qty} <button class="sm" onclick="cartQty(${i},1)">+</button></td>
+      <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button>
+        <input style="width:52px;padding:2px;text-align:center" type="number" min="1" value="${l.qty}" onchange="cartSetQty(${i},this.value)">
+        <button class="sm" onclick="cartQty(${i},1)">+</button></td>
       <td>${can('price_edit')
         ? `<input style="width:90px;padding:4px" value="${money(l.price)}" onchange="cartPrice(${i},this.value)">`
         : `<span class="num">${money(l.price)}</span>`}</td>
