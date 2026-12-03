@@ -24,7 +24,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await p.type('#loginForm input[name=u]', USER);
   await p.type('#loginForm input[name=p]', PASS);
   await p.click('#loginForm button');
-  await sleep(1800);
+  // wait for the home numbers, not just for time to pass: the first load after a cold cache is slow
+  await p.waitForSelector('.stat', { timeout: 20000 });
+  await sleep(400);
   await p.screenshot({ path: OUT + '/ph-1-home.png' });
 
   const clickTab = async (label) => {
