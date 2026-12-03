@@ -20,6 +20,16 @@ admin adds users.
 
 Your data lives in `pharmacy.db`. Back it up by copying that file while the app is stopped.
 
+## Load opening stock from Excel
+Put the sheet in the pharmacy folder (for example `stock.xlsx`), stop the program, then:
+```bash
+python start.py --import-stock stock.xlsx             # preview only, writes stock_import_report.xlsx in backend/
+python start.py --import-stock stock.xlsx --commit    # imports the matched rows as one purchase "OPENING-STOCK"
+```
+Quantities are stored in strips. Rows marked Exp, and items not matched to the catalog, are skipped and listed in the report
+(sheet `review`; fill its `drug_id` column and run again with `--fixed backend/stock_import_report.xlsx` to add them).
+It refuses to run twice. Column layout is in `backend/scripts/import_stock.py`.
+
 ## Use your phone as a barcode scanner
 No barcode reader needed: the phone camera scans, and the sale goes into the program on your computer.
 1. Computer and phone on the **same Wi-Fi**.

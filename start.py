@@ -100,6 +100,14 @@ def main() -> None:
 
     run("-m", "alembic", "upgrade", "head")
     run("-m", "scripts.import_catalog")
+    if "--import-stock" in sys.argv:
+        i = sys.argv.index("--import-stock")
+        xlsx = Path(sys.argv[i + 1]).resolve()
+        extra = [a for a in sys.argv[i + 2:] if a in ("--commit",)]
+        if "--fixed" in sys.argv:
+            extra += ["--fixed", str(Path(sys.argv[sys.argv.index("--fixed") + 1]).resolve())]
+        run("-m", "scripts.import_stock", str(xlsx), *extra)
+        return
     if first_run:
         print("\n" + "=" * 50)
         print(" Login:     admin")
