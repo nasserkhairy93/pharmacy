@@ -74,13 +74,38 @@ BASE=http://127.0.0.1:8150 OUT=/tmp/shots node qa/screens.cjs   # real Chrome, s
 
 The Excel tests build their own small sheet; the real pharmacy sheet is never part of this folder.
 
+## Desktop app (NativePHP)
+
+The app is a NativePHP 2 desktop app: `nativephp/desktop` is installed, `config/nativephp.php` carries
+the app id, and `app/Providers/NativeAppServiceProvider.php` opens one window titled الصيدلية.
+
+Build an installer for Windows (run this on the Windows machine that will build releases; it needs
+PHP 8.3+, Composer, Node 22 and npm):
+
+```bat
+composer install
+npm install
+php artisan native:build win x64        :: -> nativephp\electron\dist\Pharmacy-1.0.0-setup.exe
+```
+
+What is verified and what is not (as of this commit):
+
+- Verified on Linux: `php artisan native:build win x64` cross-builds. It downloaded the Windows PHP
+  8.4 binary, packaged the app with Electron 45, produced the win-x64 payload and reached the NSIS
+  installer step. The packaged app contains `resources/build/app` (the Laravel app) and
+  `resources/build/php/php.exe`.
+- Not verified: the installer was never run on a real Windows machine, the build is unsigned (Windows
+  SmartScreen warns on first run), and the first-launch database bootstrap below is still missing.
+- Still missing before this can be handed over as a desktop app: on first launch nothing creates the
+  SQLite schema, loads the catalog or creates the admin user. That has to happen in
+  `NativeAppServiceProvider::boot()` before the window opens, and the first admin password has to be
+  shown once on the login screen. Until then the desktop build starts against an empty database.
+
 ## Not done here
 
-- The Windows build (`php artisan native:build`) and the installer were not produced or tested on a
-  real Windows machine; only the Laravel app was run and tested (Linux, Chrome).
 - Receipt printing is the browser's print dialog. The RestoPOS printer bridge (dual printers,
   direct ESC/POS) is not wired into this app yet.
-- No backups, no multi-branch, no insurance/customer accounts.
+- No multi-branch, no insurance/customer accounts.
 
 ## Data safety
 
