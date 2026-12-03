@@ -1076,6 +1076,8 @@ class Pharmacy
                 'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box],
             'qty' => (int) $r->qty, 'next_expiry' => $r->next_expiry, 'cost_value' => (int) $r->cost_value,
             'low' => (int) $r->qty <= (int) $r->min_stock,
+            // the shelf shows the two cases apart: an expired batch is not "near expiry"
+            'expired' => $r->next_expiry !== null && $r->next_expiry < $today,
             'expired_or_near' => $r->next_expiry !== null && $r->next_expiry <= $soon], $rows);
 
         return $withCost ? $rows : array_map([self::class, 'withoutCost'], $rows);

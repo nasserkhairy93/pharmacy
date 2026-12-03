@@ -611,7 +611,7 @@ async function stockView() {
     $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th>أقرب صلاحية</th>${withCost ? '<th class="num">قيمة التكلفة</th>' : ''}<th></th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td>
         <td class="num">${x.qty}${x.low ? ' <span class="chip warn">ناقص</span>' : ''}</td>
-        <td>${esc(num(x.next_expiry))}${x.expired_or_near ? ' <span class="chip bad">قريب/منتهي</span>' : ''}</td>
+        <td>${esc(num(x.next_expiry))}${x.expired ? ' <span class="chip bad">منتهي</span>' : (x.expired_or_near ? ' <span class="chip warn">قريب منتهي</span>' : '')}</td>
         ${withCost ? `<td class="num">${money(x.cost_value)}</td>` : ''}
         <td><button class="sm" onclick="drugStock(${x.drug.id})">تفاصيل</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">المخزون فاضي. سجّل فاتورة شراء.</div>';

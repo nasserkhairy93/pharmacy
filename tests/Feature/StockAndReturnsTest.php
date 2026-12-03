@@ -132,4 +132,24 @@ class StockAndReturnsTest extends PharmacyBase
 
         $this->assertSame([], $a['expired']);
     }
+
+    public function test_the_shelf_calls_an_expired_batch_expired_not_near_expiry(): void
+    {
+        $this->admin();
+        $old = $this->drug('ALLERFEN 180 MG 20 F.C. TABS.', 8400, ['min_stock' => 2]);
+        $this->buy($old, 3, '2024-04', '42.00');            // already past
+        $soon = $this->drug('BETASERC 24 MG 40 TABS.', 21800, ['min_stock' => 2]);
+        $this->buy($soon, 3, date('Y-m-d', strtotime('+20 days')), '109.00');
+        $fine = $this->drug('ADOL 500MG 24 CAPLETS', 3200, ['min_stock' => 2]);
+        $this->buy($fine, 3, date('Y-m-d', strtotime('+400 days')), '16.00');
+
+        $rows = [];
+        foreach ($this->api('stock')['rows'] as $r) $rows[$r['drug']['id']] = $r;
+
+        $this->assertTrue($rows[$old]['expired']);
+        $this->assertFalse($rows[$soon]['expired']);
+        $this->assertTrue($rows[$soon]['expired_or_near']);
+        $this->assertFalse($rows[$fine]['expired']);
+        $this->assertFalse($rows[$fine]['expired_or_near']);
+    }
 }
