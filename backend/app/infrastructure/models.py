@@ -39,6 +39,7 @@ class Drug(Base):
     barcode: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     price: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0"))  # selling price per pack
     min_stock: Mapped[int] = mapped_column(Integer, default=5)
+    strips_per_box: Mapped[int | None] = mapped_column(Integer, nullable=True)  # stock is counted in strips when set
     active: Mapped[bool] = mapped_column(default=True)
     __table_args__ = (
         CheckConstraint("price >= 0", name="ck_drug_price"),

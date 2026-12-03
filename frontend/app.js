@@ -133,7 +133,8 @@ let cart = [], cartMeta = {disc: 0, cust: ''}, selDrug = null;
 async function vSell() {
   const gross = cart.reduce((a, l) => a + l.qty * l.price, 0), net = gross * (1 - cartMeta.disc / 100);
   $('#main').innerHTML = `<div class="box"><h2>فاتورة بيع جديدة</h2><div class="row"><div id="sp" style="grid-column:span 2"><label>الصنف</label></div>
-    <div><label>الكمية (علب)</label><input id="sq" type="number" min="1" value="1"></div><div><label>السعر</label><input id="spr" type="number" step="0.01" min="0"></div>
+    <div id="sunitw" style="display:none"><label>الوحدة</label><select id="su"><option value="b">علبة</option><option value="s">شريط</option></select></div>
+    <div><label>الكمية</label><input id="sq" type="number" min="1" value="1"></div><div><label>السعر</label><input id="spr" type="number" step="0.01" min="0"></div>
     <div><button class="b" id="sadd">إضافة</button></div></div><div class="muted" id="sinfo"></div></div>
     <div class="box"><h2>الفاتورة</h2>` + (cart.length ? `<div class="tw"><table><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th><th></th></tr>` +
     cart.map((l, i) => `<tr><td>${esc(l.name)}</td><td class="num">${l.qty}</td><td class="num">${f2(l.price)}</td><td class="num">${f2(l.qty * l.price)}</td><td><button class="b d x" data-r="${i}">حذف</button></td></tr>`).join('') + '</table></div>' +
@@ -141,21 +142,28 @@ async function vSell() {
     <div><label>العميل (اختياري)</label><input id="sc" value="${esc(cartMeta.cust)}"></div>
     <div>الصافي: <b id="stot">${f2(net)} ج</b></div><div><button class="b" id="sdone">إتمام البيع</button></div></div>` : '<p class="muted">الفاتورة فاضية.</p>') + '</div><div id="receipt"></div>';
   const addScanned = d => {
-    const l = cart.find(x => x.drug_id === d.id && x.price === +d.price);
-    if (l) l.qty += 1; else cart.push({drug_id: d.id, name: d.name_en, qty: 1, price: +d.price});
+    const k = d.strips_per_box > 1 ? d.strips_per_box : 1, pr = k > 1 ? Math.round(+d.price / k * 100) / 100 : +d.price;
+    const l = cart.find(x => x.drug_id === d.id && x.price === pr);
+    if (l) l.qty += k; else cart.push({drug_id: d.id, name: d.name_en + (k > 1 ? ' (الكمية بالشريط)' : ''), qty: k, price: pr});
     vSell(); return true;
   };
   picker($('#sp'), run(async d => {
     selDrug = d; $('#spr').value = d.price;
+    const k = d.strips_per_box > 1 ? d.strips_per_box : 1;
+    $('#sunitw').style.display = k > 1 ? '' : 'none'; $('#su').value = 'b';
+    $('#su').onchange = () => { $('#spr').value = $('#su').value === 'b' ? d.price : Math.round(+d.price / k * 100) / 100; };
     const b = (await api(`/stock/drugs/${d.id}/batches`)).filter(x => x.qty_on_hand > 0).sort((a, b) => a.expiry < b.expiry ? -1 : 1);
     const ok = b.filter(x => x.expiry >= iso(new Date()));
     $('#sinfo').innerHTML = `الرصيد المتاح للبيع: <b>${ok.reduce((a, x) => a + x.qty_on_hand, 0)}</b> • أقرب صلاحية: ${ok[0] ? ok[0].expiry.slice(0, 7) : '-'} (البيع بنظام الأقدم صلاحية أولاً)`;
   }), null, addScanned);
   $('#sadd').onclick = () => {
     if (!selDrug) return toast('اختار صنف الأول', true);
-    const qty = +$('#sq').value, price = +$('#spr').value;
+    let qty = +$('#sq').value, price = +$('#spr').value, name = selDrug.name_en;
     if (!(qty > 0) || !(price >= 0)) return toast('الكمية أو السعر غلط', true);
-    cart.push({drug_id: selDrug.id, name: selDrug.name_en, qty, price}); selDrug = null; vSell();
+    const k = selDrug.strips_per_box > 1 ? selDrug.strips_per_box : 1;
+    if (k > 1 && $('#su').value === 'b') { qty *= k; price = Math.round(price / k * 100) / 100; }
+    if (k > 1) name += ' (الكمية بالشريط)';
+    cart.push({drug_id: selDrug.id, name, qty, price}); selDrug = null; vSell();
   };
   document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { cart.splice(+b.dataset.r, 1); vSell(); });
   if ($('#sd')) {

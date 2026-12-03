@@ -37,6 +37,7 @@ class DrugBase(BaseModel):
     barcode: str | None = None
     price: Decimal = Field(default=Decimal("0"), ge=0)
     min_stock: int = Field(default=5, ge=0)
+    strips_per_box: int | None = Field(default=None, ge=1)
 
 
 class DrugCreate(DrugBase):
@@ -50,6 +51,7 @@ class DrugUpdate(BaseModel):
     barcode: str | None = None
     price: Decimal | None = Field(default=None, ge=0)
     min_stock: int | None = Field(default=None, ge=0)
+    strips_per_box: int | None = Field(default=None, ge=1)
     active: bool | None = None
 
 

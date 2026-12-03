@@ -8,14 +8,14 @@
 Sheet columns (row 1 = header): B item name, C whole boxes, D loose strips, E total strips,
 F box price, G price per strip, I expiry date, J note ("Exp" etc.). Quantities are stored in STRIPS.
 Cost per strip = G (or box price / strips per box when G is empty or a formula). The drugs' selling
-prices are not changed. Rows marked Exp are NOT imported unless you fill their drug_id in the report and use --fixed
-(then they are stored as already expired). Re-running is refused once an opening-stock purchase exists.
+prices are not changed. The "Exp" note means "expires in 2027, track it": those rows are imported with their dates.
+Each imported drug gets strips_per_box (so the sell screen can sell a box or single strips). Re-running is refused once an opening-stock purchase exists.
 """
 import argparse
 import re
 import sys
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -57,13 +57,11 @@ def read_sheet(path: str) -> list[dict]:
         elif not isinstance(exp, date):
             exp = None
             problems.append("no valid expiry date")
-        expired = False
         if r[9]:
             notes.append(str(r[9]).strip())
-            expired = bool(re.match(r"\s*(exp|xp)", str(r[9]), re.I))
-            if expired:
-                problems.append("marked Exp (expired) in the sheet, but the date column says otherwise")
         spb = (total - (loose or 0)) / boxes if boxes and total is not None else None
+        if spb is None and boxp and stripp:  # no whole boxes counted: work it out from the two prices
+            spb = round(boxp / stripp)
         if spb is not None and abs(spb - round(spb)) > 1e-9:
             problems.append("strips do not divide into whole boxes")
         if total is None or total <= 0:
@@ -76,7 +74,7 @@ def read_sheet(path: str) -> list[dict]:
         elif spb and boxp and abs(boxp / spb - cost) > 0.5:
             problems.append(f"strip price {cost:g} does not match box price {boxp:g} / {spb:g} strips = {boxp / spb:.2f}")
         rows.append(dict(row=n, name=name, boxes=boxes, loose=loose, total=total, box_price=boxp, cost=cost,
-                         spb=spb, expired=expired, expiry=exp, note=" ".join(notes), problems=problems))
+                         spb=spb, expiry=exp, note=" ".join(notes), problems=problems))
     return rows
 
 
@@ -117,7 +115,7 @@ def run(path, commit, fixed):
         for r in rows:
             d, cands = match(r, idx)
             r["drug"], r["cands"] = d, cands
-            if d and not r["expired"] and r["total"] and r["total"] > 0 and r["cost"] is not None and r["expiry"]:
+            if d and r["total"] and r["total"] > 0 and r["cost"] is not None and r["expiry"]:
                 good.append(r)
             elif d:
                 review.append(r)
@@ -158,10 +156,12 @@ def run(path, commit, fixed):
         for r in good + used:
             cost = money(r["cost"])
             qty = int(round(r["total"]))
-            exp = (date.today() - timedelta(days=1)) if r["expired"] else month_end(r["expiry"].year, r["expiry"].month)
+            exp = month_end(r["expiry"].year, r["expiry"].month)
             b = Batch(drug_id=r["drug"].id, batch_no="OPENING", expiry=exp,
                       qty_on_hand=qty, cost_price=cost)
             db.add(b)
+            if r["spb"] and r["spb"] >= 1 and not r["drug"].strips_per_box:
+                r["drug"].strips_per_box = int(round(r["spb"]))
             db.flush()
             note = ("opening stock, qty in strips" + (f", sheet note: {r['note']}" if r["note"] else ""))[:255]
             db.add(StockMovement(type="purchase", drug_id=r["drug"].id, batch_id=b.id, qty=qty, unit_cost=cost,

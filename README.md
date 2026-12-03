@@ -26,7 +26,7 @@ Put the sheet in the pharmacy folder (for example `stock.xlsx`), stop the progra
 python start.py --import-stock stock.xlsx             # preview only, writes stock_import_report.xlsx in backend/
 python start.py --import-stock stock.xlsx --commit    # imports the matched rows as one purchase "OPENING-STOCK"
 ```
-Quantities are stored in strips. Rows marked Exp, and items not matched to the catalog, are skipped and listed in the report
+Quantities are stored in strips; each drug remembers its strips per box, and the sell screen can sell a box or single strips. Items not matched to the catalog are skipped and listed in the report
 (sheet `review`; fill its `drug_id` column and run again with `--fixed backend/stock_import_report.xlsx` to add them).
 It refuses to run twice. Column layout is in `backend/scripts/import_stock.py`.
 
