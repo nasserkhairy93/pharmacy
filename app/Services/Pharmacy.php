@@ -601,12 +601,15 @@ class Pharmacy
             if (!$withCost) $row = self::withoutCost($row);
 
             $why = [];
+            $blank = [];
             $cand = ['strength' => (string) $r->strength, 'form' => (string) $r->dosage_form,
                 'route' => (string) $r->route, 'release' => (string) $r->release_type];
             foreach ($cand as $k => $v) {
-                if (trim($v) === '') { $why[] = $differs[$k] . ' مش مسجل'; continue; }
+                if (trim($v) === '') { $blank[] = $differs[$k]; continue; }
                 if (trim($spec[$k]) !== '' && self::specKey($v) !== self::specKey($spec[$k])) $why[] = $differs[$k] . ' مختلف';
             }
+            // "not recorded" once for the whole row, not once per field
+            if ($blank) $why[] = implode(' و', $blank) . ' مش مسجل';
             if ($r->spec_verified_at === null) $why[] = 'المواصفات مش مؤكدة';
             if ($why === [] && $sourceVerified && $missing === []) {
                 $out['rows'][] = $row;
@@ -899,7 +902,11 @@ class Pharmacy
                 $spb = (int) ($row['strips_per_box'] ?? 0);
                 // a box leaves the shelf as its strips, and is paid for as one box
                 $pack = ((string) ($ln['unit'] ?? '') === 'b' && $spb > 1) ? $spb : 1;
-                $lineMeta[$idx] = ['pack' => $pack, 'stock_qty' => (int) ($ln['qty'] ?? 0) * $pack];
+                $raw = $ln['qty'] ?? 0;
+                if (is_numeric($raw) && (float) $raw !== (float) (int) $raw) {
+                    throw new PharmacyException('الكمية لازم تكون رقم صحيح: مفيش نص شريط ولا نص علبة', 422);
+                }
+                $lineMeta[$idx] = ['pack' => $pack, 'stock_qty' => (int) $raw * $pack];
                 $wanted[(int) $ln['drug_id']] = ($wanted[(int) $ln['drug_id']] ?? 0) + $lineMeta[$idx]['stock_qty'];
             }
             $pool = [];
@@ -951,6 +958,10 @@ class Pharmacy
                 }
                 $gross += $price * $qty;
                 $net += $netUnit * $qty;
+            }
+            // a 100% discount leaves a zero invoice: nothing to hand the customer and nothing in the drawer
+            if ($net <= 0) {
+                throw new PharmacyException('الفاتورة طلعت بصفر من الخصم: قلّل الخصم وسجّلها تاني', 422);
             }
             // points and credit, once the invoice total is known
             $pointsValue = 0;
@@ -1384,6 +1395,9 @@ class Pharmacy
         $id = (int) ($b['id'] ?? 0);
         $name = trim((string) ($b['name'] ?? ''));
         if ($name === '') throw new PharmacyException('اسم العميل مطلوب', 422);
+        if (mb_strlen($name) > 120) {
+            throw new PharmacyException('اسم العميل طويل أوي: ' . mb_strlen($name) . ' حرف والمسموح ١٢٠', 422);
+        }
         $phone = preg_replace('/\s+/', '', trim((string) ($b['phone'] ?? '')));
         if ($phone !== '' && !preg_match('/^[0-9+]{7,15}$/', $phone)) {
             throw new PharmacyException('رقم التليفون لازم يكون أرقام بس (7 لـ15 رقم)', 422);

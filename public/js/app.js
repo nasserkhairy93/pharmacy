@@ -489,7 +489,7 @@ function renderCart() {
     ${S.cart.map((l, i) => `<tr>
       <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
       <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button>
-        <input style="width:52px;padding:2px;text-align:center" type="number" min="1" value="${l.qty}" onchange="cartSetQty(${i},this.value)">
+        <input style="width:52px;padding:2px;text-align:center" type="number" min="1" step="1" value="${l.qty}" onchange="cartSetQty(${i},this.value)">
         <button class="sm" onclick="cartQty(${i},1)">+</button></td>
       <td>${can('price_edit')
         ? `<input style="width:90px;padding:4px" value="${money(l.price)}" onchange="cartPrice(${i},this.value)">`
