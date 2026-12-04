@@ -324,6 +324,14 @@ async function sellView() {
   // the keyboard: a cashier works without the mouse
   document.onkeydown = (e) => {
     if (S.tab !== 'sell') return;
+    // A scanner types wherever the cursor is. With nothing focused the code used to vanish: take it
+    // into the search box instead, so the scan is never lost without a word.
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && document.activeElement === document.body
+        && !document.getElementById('modal').classList.contains('open') && $('q')) {
+      // focus only: the character that is already on its way lands in the box by itself
+      $('q').focus();
+      return;
+    }
     if (e.key === 'F2') { e.preventDefault(); if ($('q')) $('q').focus(); }
     else if (e.key === 'F4') { e.preventDefault(); holdInvoice(); }
     else if (e.key === 'F9') { e.preventDefault(); saveSale(); }

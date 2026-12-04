@@ -1918,7 +1918,11 @@ class Pharmacy
     // ------------------------------------------------------------ tax invoice
 
     /** The sale as a tax invoice: seller's registration, the buyer's number, and the VAT split. */
-    public function taxInvoice(int $saleId, bool $withCost = true): array
+    /**
+     * $vatPct is the rate the invoice is asked for (a customer who needs a rate other than the shop
+     * default). Left null, the shop setting is used.
+     */
+    public function taxInvoice(int $saleId, bool $withCost = true, ?int $vatPct = null): array
     {
         $s = DB::selectOne('SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE s.id=?', [$saleId]);
         if (!$s) throw new PharmacyException('الفاتورة مش موجودة', 404);
@@ -1927,7 +1931,9 @@ class Pharmacy
                         WHERE m.sale_id=? AND m.qty<0 ORDER BY m.id', [$saleId]));
 
         $set = $this->settings();
-        $pct = max(0, min(100, (int) ($set['vat_pct'] ?? 0)));
+        $asked = $vatPct === null ? (int) ($set['vat_pct'] ?? 0) : $vatPct;
+        if ($asked < 0 || $asked > 100) throw new PharmacyException('نسبة الضريبة لازم تكون من ٠ لـ١٠٠', 422);
+        $pct = $asked;
         $net = (int) $s->net_cents;
         // The shelf price is what the customer pays, so the tax is the part of it, not an addition to it.
         $vat = $pct > 0 ? (int) round($net * $pct / (100 + $pct)) : 0;

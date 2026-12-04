@@ -273,7 +273,8 @@ class ApiController extends Controller
             case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
             case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
             case 'min_stock_save': return $ph->minStockSave($b, $u);
-            case 'tax_invoice': return $ph->taxInvoice((int) ($b['id'] ?? 0), $ph->seesCost($u));
+            case 'tax_invoice': return $ph->taxInvoice((int) ($b['id'] ?? 0), $ph->seesCost($u),
+                array_key_exists('vat_pct', $b) && $b['vat_pct'] !== '' && $b['vat_pct'] !== null ? (int) $b['vat_pct'] : null);
             case 'sale_tax_save': return $ph->saleTaxSave($b, $u);
             case 'destroy_candidates': return ['rows' => $ph->destroyCandidates()];
             case 'destroy_save': return $ph->destroySave($b, $u);

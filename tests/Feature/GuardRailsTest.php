@@ -44,6 +44,22 @@ class GuardRailsTest extends PharmacyBase
         $this->assertStringContainsString('١٢٠', (string) $r->json('error'));
     }
 
+    public function test_the_tax_invoice_takes_the_rate_it_is_asked_for(): void
+    {
+        $this->admin();
+        $d = $this->drug('GUARD VAT 20 TABS', 1000);
+        $this->buy($d, 5, '2028-06', '5.00');
+        $sale = $this->sell([['drug_id' => $d, 'qty' => 1]]);
+
+        $t = $this->api('tax_invoice', ['id' => $sale['id'], 'vat_pct' => 15]);
+
+        $this->assertSame(15, (int) $t['vat_pct'], 'the asked rate wins over the shop setting');
+        $this->assertSame(130, (int) $t['vat'], '15% inside a 10.00 price');
+
+        $r = $this->postJson('/api/tax_invoice', ['id' => $sale['id'], 'vat_pct' => 150]);
+        $r->assertStatus(422);
+    }
+
     public function test_the_reasons_list_says_not_recorded_once(): void
     {
         $this->admin();
