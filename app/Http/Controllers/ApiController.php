@@ -45,6 +45,7 @@ class ApiController extends Controller
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
         'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
         'min_stock_save' => 'drugs_edit',
+        'tax_invoice' => 'sell', 'sale_tax_save' => 'sell',
         'destroy_candidates' => 'adjust', 'destroy_save' => 'adjust', 'destroy_list' => 'adjust', 'destroy_get' => 'adjust',
     ];
 
@@ -268,6 +269,8 @@ class ApiController extends Controller
             case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
             case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
             case 'min_stock_save': return $ph->minStockSave($b, $u);
+            case 'tax_invoice': return $ph->taxInvoice((int) ($b['id'] ?? 0), $ph->seesCost($u));
+            case 'sale_tax_save': return $ph->saleTaxSave($b, $u);
             case 'destroy_candidates': return ['rows' => $ph->destroyCandidates()];
             case 'destroy_save': return $ph->destroySave($b, $u);
             case 'destroy_list': return ['rows' => $ph->destroyList((int) ($b['limit'] ?? 50))];

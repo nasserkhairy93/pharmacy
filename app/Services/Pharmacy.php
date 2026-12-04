@@ -135,6 +135,10 @@ class Pharmacy
         'shift_count_cash' => '1',
         // Rows are stored as UTC wall clocks; this is the clock people read and the day boundary they work to.
         'timezone' => 'Africa/Cairo',
+        // What a tax invoice needs from the seller, and the rate it charges. Medicines are usually exempt.
+        'tax_id' => '',
+        'commercial_register' => '',
+        'vat_pct' => '0',
     ];
 
     public function settings(): array
@@ -172,6 +176,24 @@ class Pharmacy
             }
             $this->setSetting('max_discount_pct', (string) (int) $raw);
             $changes[] = 'max_discount_pct=' . (int) $raw;
+        }
+        foreach (['tax_id' => 30, 'commercial_register' => 30] as $key => $max) {
+            if (!array_key_exists($key, $b)) continue;
+            $v = trim((string) $b[$key]);
+            if (mb_strlen($v) > $max) throw new PharmacyException($key . ' is too long (max ' . $max . ')', 422);
+            if ($v !== '' && !preg_match('/^[0-9A-Za-z\-\/]{3,30}$/', $v)) {
+                throw new PharmacyException($key . ' must be digits and letters only', 422);
+            }
+            $this->setSetting($key, $v);
+            $changes[] = $key . '=' . $v;
+        }
+        if (array_key_exists('vat_pct', $b)) {
+            $raw = trim((string) $b['vat_pct']);
+            if ($raw === '' || !preg_match('/^\d{1,3}$/', $raw) || (int) $raw > 100) {
+                throw new PharmacyException('vat_pct must be 0..100', 422);
+            }
+            $this->setSetting('vat_pct', (string) (int) $raw);
+            $changes[] = 'vat_pct=' . (int) $raw;
         }
         // What goes on the head and the foot of every printed slip.
         foreach (['pharmacy_name' => 80, 'pharmacy_address' => 160, 'pharmacy_phone' => 40, 'receipt_footer' => 200] as $key => $max) {
@@ -830,6 +852,7 @@ class Pharmacy
             'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
             'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
             'at' => self::toLocal($s->at), 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
+            'buyer_tax_id' => (string) ($s->buyer_tax_id ?? ''),
             'prescriptions' => $this->prescriptionGet((int) $s->id)['rows'],
             'labels' => $this->doseLabels((int) $s->id)['rows']];
     }
@@ -1616,6 +1639,51 @@ class Pharmacy
         $this->audit((int) $me['id'], 'dose_label_delete', '#' . $id);
 
         return ['deleted' => true];
+    }
+
+    // ------------------------------------------------------------ tax invoice
+
+    /** The sale as a tax invoice: seller's registration, the buyer's number, and the VAT split. */
+    public function taxInvoice(int $saleId, bool $withCost = true): array
+    {
+        $s = DB::selectOne('SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE s.id=?', [$saleId]);
+        if (!$s) throw new PharmacyException('الفاتورة مش موجودة', 404);
+        $lines = array_map(fn ($m) => $this->movementOut($m),
+            DB::select('SELECT m.*, d.name_en, d.name_ar FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
+                        WHERE m.sale_id=? AND m.qty<0 ORDER BY m.id', [$saleId]));
+
+        $set = $this->settings();
+        $pct = max(0, min(100, (int) ($set['vat_pct'] ?? 0)));
+        $net = (int) $s->net_cents;
+        // The shelf price is what the customer pays, so the tax is the part of it, not an addition to it.
+        $vat = $pct > 0 ? (int) round($net * $pct / (100 + $pct)) : 0;
+
+        $out = ['id' => (int) $s->id, 'ref' => (string) $s->ref, 'at' => (string) self::toLocal($s->at),
+            'customer' => (string) $s->customer, 'buyer_tax_id' => (string) ($s->buyer_tax_id ?? ''),
+            'gross' => (int) $s->gross_cents, 'discount' => (int) $s->gross_cents - $net, 'net' => $net,
+            'vat_pct' => $pct, 'vat' => $vat, 'subtotal' => $net - $vat,
+            'seller' => ['name' => (string) ($set['pharmacy_name'] ?? ''), 'address' => (string) ($set['pharmacy_address'] ?? ''),
+                'phone' => (string) ($set['pharmacy_phone'] ?? ''), 'tax_id' => (string) ($set['tax_id'] ?? ''),
+                'commercial_register' => (string) ($set['commercial_register'] ?? '')],
+            'lines' => $withCost ? $lines : array_map([self::class, 'withoutCost'], $lines)];
+
+        return $out;
+    }
+
+    /** The buyer's tax registration number, for the invoices that need one. */
+    public function saleTaxSave(array $b, array $me): array
+    {
+        $saleId = (int) ($b['sale_id'] ?? 0);
+        $taxId = trim((string) ($b['buyer_tax_id'] ?? ''));
+        if ($taxId !== '' && !preg_match('/^[0-9A-Za-z\-]{3,30}$/', $taxId)) {
+            throw new PharmacyException('الرقم الضريبي للعميل مش صحيح', 422);
+        }
+        $s = DB::selectOne('SELECT id, ref FROM sales WHERE id=?', [$saleId]);
+        if (!$s) throw new PharmacyException('الفاتورة مش موجودة', 404);
+        DB::update('UPDATE sales SET buyer_tax_id=? WHERE id=?', [$taxId, $saleId]);
+        $this->audit((int) $me['id'], 'sale_tax', $s->ref . ' ' . $taxId);
+
+        return ['sale_id' => $saleId, 'buyer_tax_id' => $taxId];
     }
 
     // ------------------------------------------------------------ destructions

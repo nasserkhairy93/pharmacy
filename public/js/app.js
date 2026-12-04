@@ -588,6 +588,60 @@ function printSale(sale) {
   doPrint(80);
 }
 
+/* A tax invoice for the customers who need one: the buyer's number, then the paper. */
+async function taxDlg(saleId) {
+  const t = await run(() => api('tax_invoice', { id: saleId }));
+  if (!t) return;
+  const missing = !t.seller.tax_id;
+  modal(`<h3 style="margin-top:0">فاتورة ضريبية · ${esc(t.ref)}</h3>
+    <div class="muted small">الإجمالي ${money(t.net)} ج.م${t.vat_pct ? ` · الضريبة ${t.vat_pct}% = ${money(t.vat)} ج.م` : ' · معفاة من ضريبة القيمة المضافة'}.</div>
+    ${missing ? '<div class="muted small" style="color:var(--bad)">الرقم الضريبي للصيدلية مش متسجل. ضيفه من الإعدادات قبل ما تسلم الفاتورة.</div>' : `<div class="muted small">الرقم الضريبي للصيدلية: <span dir="ltr">${esc(t.seller.tax_id)}</span></div>`}
+    <label>الرقم الضريبي للعميل (لو شركة)</label>
+    <input id="btx" maxlength="30" dir="ltr" value="${esc(t.buyer_tax_id || '')}" placeholder="سيبه فاضي لو عميل عادي">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="btxGo">حفظ وطباعة</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('btxGo').onclick = () => run(async () => {
+    const r = await api('sale_tax_save', { sale_id: saleId, buyer_tax_id: $('btx').value.trim() });
+    const full = await api('tax_invoice', { id: saleId });
+    full.buyer_tax_id = r.buyer_tax_id;
+    closeModal();
+    printTaxInvoice(full);
+  });
+}
+
+function printTaxInvoice(t) {
+  const lines = t.lines.map((l, i) => `<tr><td>${i + 1}</td>
+    <td>${esc(l.name_en)}${l.name_ar ? `<br><small>${esc(l.name_ar)}</small>` : ''}</td>
+    <td class="num">${Math.abs(l.qty)}</td><td class="num">${money(l.unit_price)}</td>
+    <td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:190mm;font-family:Tahoma;font-size:12px">
+    ${printHead()}
+    ${t.seller.tax_id || t.seller.commercial_register ? `<div style="text-align:center;font-size:10px">${t.seller.tax_id ? 'الرقم الضريبي: <span dir="ltr">' + esc(t.seller.tax_id) + '</span>' : ''}${t.seller.tax_id && t.seller.commercial_register ? ' · ' : ''}${t.seller.commercial_register ? 'السجل التجاري: <span dir="ltr">' + esc(t.seller.commercial_register) + '</span>' : ''}</div>` : ''}
+    <div style="text-align:center;font-size:16px;font-weight:700;margin:6px 0">فاتورة ضريبية</div>
+    <table style="width:100%;font-size:12px;margin-bottom:6px"><tr>
+      <td>رقم الفاتورة: <b>${esc(t.ref)}</b></td>
+      <td>التاريخ: <b>${esc(String(t.at).slice(0, 10))}</b></td>
+      <td>الوقت: <b>${esc(String(t.at).slice(11, 16))}</b></td></tr>
+      <tr><td>العميل: <b>${esc(t.customer || 'عميل نقدي')}</b></td>
+      <td colspan="2">الرقم الضريبي للعميل: <b dir="ltr">${esc(t.buyer_tax_id || '—')}</b></td></tr></table>
+    <table style="width:100%;font-size:12px" border="1" cellspacing="0" cellpadding="4">
+      <thead><tr><th>م</th><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead>
+      <tbody>${lines}</tbody></table>
+    <table style="width:100%;font-size:12px;margin-top:6px">
+      ${t.discount ? `<tr><td>الإجمالي قبل الخصم</td><td class="num">${money(t.gross)}</td></tr>
+        <tr><td>الخصم</td><td class="num">−${money(t.discount)}</td></tr>` : ''}
+      <tr><td>الوعاء الضريبي</td><td class="num">${money(t.subtotal)}</td></tr>
+      <tr><td>${t.vat_pct ? 'ضريبة القيمة المضافة (' + t.vat_pct + '%)' : 'ضريبة القيمة المضافة'}</td>
+        <td class="num">${t.vat_pct ? money(t.vat) : 'معفاة'}</td></tr>
+      <tr><td style="font-weight:700;font-size:14px">الإجمالي المستحق</td>
+        <td class="num" style="font-weight:700;font-size:14px">${money(t.net)} ج.م</td></tr></table>
+    <div style="margin-top:8px;font-size:10px">الأسعار المعروضة هي ما دفعه العميل، والضريبة موضّحة كجزء منه.
+      ${t.vat_pct ? '' : 'أصناف الأدوية معفاة من ضريبة القيمة المضافة.'}</div>
+    ${(S.settings || {}).receipt_footer ? `<div style="text-align:center;margin-top:10px">${esc(S.settings.receipt_footer)}</div>` : ''}
+  </div>`;
+  doPrint();
+}
+
 function printReturn(r) {
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
     ${printHead()}
@@ -633,7 +687,9 @@ async function openSale(id) {
         ${(s.labels || []).length ? '<button class="b pri" id="dosePrint">طباعة الملصقات</button>' : ''}</div>
       <div id="doseBox" style="margin-top:8px">${(s.labels || []).length ? '' : '<div class="muted small">اضغط "إرشادات" جنب أي صنف، واكتب الجرعة، والملصق هيتطبع على العلبة.</div>'}</div>
     </div>
-    <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+    <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button>
+      <button class="b" onclick="taxDlg(${s.id})">فاتورة ضريبية</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
   $('mbox').classList.add('wide');
   const shots = s.prescriptions || [];
   if (shots.length) {
@@ -2024,6 +2080,10 @@ async function settingsView() {
       <label>اسم الصيدلية</label><input id="sname" maxlength="80" value="${esc(s.pharmacy_name)}">
       <label>العنوان</label><input id="saddr" maxlength="160" value="${esc(s.pharmacy_address)}">
       <label>التليفون</label><input id="sphone" maxlength="40" dir="ltr" value="${esc(s.pharmacy_phone)}">
+      <label>الرقم الضريبي للصيدلية</label><input id="stax" maxlength="30" dir="ltr" value="${esc(s.tax_id || '')}" placeholder="مثال: 123-456-789">
+      <label>السجل التجاري</label><input id="scr" maxlength="30" dir="ltr" value="${esc(s.commercial_register || '')}">
+      <label>ضريبة القيمة المضافة (%)</label><input id="svat" type="number" min="0" max="100" value="${esc(s.vat_pct || '0')}">
+      <div class="muted small" style="margin-top:6px">الأدوية في مصر معفاة غالبًا، فسيبها 0 لو كده. الأسعار في البرنامج هي اللي العميل بيدفعها، فالضريبة بتتحسب جزء منها مش زيادة عليها، وبتظهر لوحدها في الفاتورة الضريبية.</div>
       <label>نص آخر الفاتورة</label><input id="sfoot" maxlength="200" value="${esc(s.receipt_footer)}">
       <label>توقيت الصيدلية</label>
       <select id="stz">${['Africa/Cairo', 'Africa/Alexandria', 'Asia/Riyadh', 'Asia/Dubai', 'Europe/London', 'UTC']
@@ -2077,7 +2137,8 @@ async function settingsView() {
     toast('تم الحفظ', 'ok');
   });
   $('sIdGo').onclick = () => saveSettings({ pharmacy_name: $('sname').value, pharmacy_address: $('saddr').value,
-    pharmacy_phone: $('sphone').value, receipt_footer: $('sfoot').value, timezone: $('stz').value });
+    pharmacy_phone: $('sphone').value, receipt_footer: $('sfoot').value, timezone: $('stz').value,
+    tax_id: $('stax').value, commercial_register: $('scr').value, vat_pct: $('svat').value });
   $('sGo').onclick = () => saveSettings({ near_expiry_days: $('sed').value, low_stock_days: $('slow').value,
     max_discount_pct: $('sdisc').value });
   $('shGo').onclick = () => saveSettings({ shift_max_hours: $('shmax').value, shift_count_cash: $('shcash').checked ? 1 : 0 });
