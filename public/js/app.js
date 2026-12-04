@@ -497,6 +497,35 @@ const printFoot = () => {
   return f ? `<div style="text-align:center;margin-top:6px">${esc(f)}</div>` : '';
 };
 
+/* Paper size follows what we print: a receipt, a label, or a report. */
+function setPrintPage(size, margin) {
+  let s = document.getElementById('pagecss');
+  if (!s) { s = document.createElement('style'); s.id = 'pagecss'; document.head.appendChild(s); }
+  s.textContent = `@page { size: ${size}; margin: ${margin}mm; }`;
+}
+
+/* Print the slip in #print on paper exactly the size of the slip, so the roll is not wasted. */
+function doPrint(widthMm) {
+  const el = document.getElementById('print');
+  if (widthMm) {
+    const was = el.style.display;
+    el.style.display = 'block';
+    el.style.position = 'absolute';
+    el.style.left = '-10000px';
+    el.style.top = '0';
+    const mm = Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 2;
+    el.style.display = was;
+    el.style.position = '';
+    el.style.left = '';
+    el.style.top = '';
+    // No page margin: the slip is already the width of the paper, padding included.
+    setPrintPage(`${widthMm}mm ${Math.max(30, mm)}mm`, 0);
+  } else {
+    setPrintPage('A4', 10);
+  }
+  setTimeout(() => window.print(), 80);
+}
+
 function printSale(sale) {
   const rows = sale.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${Math.abs(l.qty)}</td><td>${money(l.unit_price)}</td><td>${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
@@ -513,7 +542,27 @@ function printSale(sale) {
     ${sale.credit_cents ? `<div style="display:flex;justify-content:space-between;font-weight:700"><span>آجل (على الحساب)</span><span>${money(sale.credit_cents)}</span></div>` : ''}
     ${printFoot()}
   </div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
+}
+
+function printReturn(r) {
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+    ${printHead()}
+    <div style="text-align:center;font-weight:700">مرتجع</div>
+    <div style="text-align:center">${esc(r.ref)}</div>
+    <div style="text-align:center">${esc(r.at)}</div>
+    ${r.sale_ref ? `<div style="text-align:center">فاتورة: ${esc(r.sale_ref)}</div>` : ''}
+    ${r.customer ? `<div style="text-align:center">${esc(r.customer)}</div>` : ''}
+    <hr>
+    <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>كمية</th><th>سعر</th><th>إجمالي</th></tr></thead><tbody>
+      <tr><td>${esc(r.name_en)}</td><td>${r.qty}</td><td>${money(r.unit_price)}</td><td>${money(r.total)}</td></tr>
+    </tbody></table>
+    <hr>
+    <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px"><span>قيمة المرتجع</span><span>${money(r.total)}</span></div>
+    <div style="text-align:center;margin-top:4px">الكمية رجعت للمخزون</div>
+    ${printFoot()}
+  </div>`;
+  doPrint(80);
 }
 
 async function openSale(id) {
@@ -534,11 +583,11 @@ async function openSale(id) {
 function returnLine(moveId, max) {
   modal(`<h3 style="margin-top:0">مرتجع عميل</h3>
     <div class="muted small">المتاح للإرجاع: ${max}</div>
-    <label>الكمية</label><input id="rq" type="number" min="1" max="${max}" value="${max}">
+    <label>الكمية</label><input id="rtq" type="number" min="1" max="${max}" value="${max}">
     <div class="row" style="margin-top:12px"><button class="b pri" id="rGo">تسجيل المرتجع</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
   $('rGo').onclick = () => run(async () => {
-    const r = await api('return_customer', { sale_movement_id: moveId, qty: Number($('rq').value) });
-    closeModal(); toast('تم المرتجع ' + r.ref, 'ok'); renderTab();
+    const r = await api('return_customer', { sale_movement_id: moveId, qty: Number($('rtq').value) });
+    closeModal(); toast('تم المرتجع ' + r.ref, 'ok'); printReturn(r); renderTab();
   });
 }
 
@@ -786,7 +835,7 @@ function printReorder(rows) {
     <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>اطلب</th></tr></thead><tbody>
       ${rows.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.suggest}</td></tr>`).join('')}
     </tbody></table></div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
 }
 
 /* ---------------------------------------------------------------- barcodes */
@@ -932,7 +981,7 @@ function printLabel(l) {
   const box = $('bcLabel');
   if (box) box.innerHTML = `<div class="muted small">شكل الليبل قبل الطباعة (50 مم):</div>
     <div style="display:inline-block;border:1px dashed #bbb;padding:4px;background:#fff;margin-top:6px">${labelHtml(l)}</div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(50);
 }
 
 /* --------------------------------------------------------------- suppliers */
@@ -1027,7 +1076,7 @@ function printSupplierStatement(st, kindAr, methodAr) {
     <hr>
     <div style="display:flex;justify-content:space-between;font-weight:700"><span>الباقي عليه</span><span>${money(st.supplier.balance)}</span></div>
   </div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
 }
 
 /* --------------------------------------------------------------- customers */
@@ -1124,7 +1173,7 @@ function printStatement(st, kindAr) {
     <div style="display:flex;justify-content:space-between;font-weight:700"><span>الباقي عليه</span><span>${money(st.customer.balance)}</span></div>
     <div style="display:flex;justify-content:space-between"><span>النقاط</span><span>${st.customer.points}</span></div>
   </div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
 }
 
 /* --------------------------------------------------------------- stocktake */
@@ -1232,7 +1281,7 @@ function printCount(rows) {
     <div style="text-align:center;font-size:10px">اكتب الكمية الفعلية في الخانة الفاضية</div><hr>
     <table style="width:100%;font-size:10px"><thead><tr><th>الصنف</th><th>التشغيلة · الصلاحية</th><th>النظام</th><th>العدّ</th></tr></thead><tbody>
       ${lines.join('')}</tbody></table></div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
 }
 
 /* What to order: short items, with a quantity built from the last 30 days of sales. */
@@ -1520,7 +1569,7 @@ function printReport(r) {
     <div style="font-weight:700;margin-bottom:4px">الأكثر مبيعاً</div>
     <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>كمية</th><th>مبلغ</th></tr></thead><tbody>${rows}</tbody></table>
   </div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(0);
 }
 
 /* ---------------------------------------------------------------- shift */
@@ -1583,7 +1632,7 @@ function printShift(s) {
     <hr>
     <div style="text-align:center;margin-top:6px">توقيع المستلم: ................</div>
   </div>`;
-  setTimeout(() => window.print(), 80);
+  doPrint(80);
 }
 
 /* ---------------------------------------------------------------- settings */

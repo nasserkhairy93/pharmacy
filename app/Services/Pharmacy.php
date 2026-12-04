@@ -1490,8 +1490,13 @@ class Pharmacy
                 (int) $orig->unit_price_cents, (int) $orig->unit_cost_cents, $ref, $orig->party, '',
                 null, $orig->sale_id === null ? null : (int) $orig->sale_id, $moveId, (int) $me['id']);
             $this->audit((int) $me['id'], 'customer_return', $ref . ' x' . $qty);
+            $drug = DB::selectOne('SELECT name_en, name_ar FROM drugs WHERE id=?', [(int) $orig->drug_id]);
 
-            return ['id' => $id, 'ref' => $ref, 'qty' => $qty];
+            return ['id' => $id, 'ref' => $ref, 'qty' => $qty,
+                'name_en' => $drug->name_en ?? '', 'name_ar' => $drug->name_ar ?? '',
+                'unit_price' => (int) $orig->unit_price_cents, 'total' => $qty * (int) $orig->unit_price_cents,
+                'sale_ref' => (string) $orig->ref, 'customer' => (string) $orig->party, 'at' => self::now(),
+                'by' => (string) ($me['full_name'] ?? $me['username'] ?? '')];
         });
     }
 

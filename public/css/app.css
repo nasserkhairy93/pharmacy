@@ -155,10 +155,14 @@ td.num, th.num { direction: ltr; text-align: left; font-variant-numeric: tabular
 
 /* ---------- print ---------- */
 #print { display: none; }
+/* A slip's width is the paper's width: its padding sits inside the 80mm, so nothing is cut off. */
+#print > div { box-sizing: border-box; }
 @media print {
-  header.top, nav.tabs, #toast, #modal { display: none !important; }
-  body { background: #fff; }
-  #print { display: block; }
+  /* Only the slip goes on paper: the app screen, dialogs and toasts stay off it. */
+  #app, #modal, #toast { display: none !important; }
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+  #print { display: block !important; }
+  #print, #print * { color: #000 !important; }
 }
 
 /* ---------- phone scanner ---------- */
