@@ -895,7 +895,9 @@ async function buyView() {
         <div style="flex:0 0 auto"><button class="b" id="bscan" title="مسح باركود بالكاميرا">📷 مسح</button></div></div>
       <div class="results" id="bres" style="margin-top:8px"></div>
       <div id="blines" style="margin-top:12px"></div>
-      <div class="row" style="margin-top:12px"><span class="spacer"></span><b id="btotal">0.00</b><button class="b pri" id="bsave">حفظ فاتورة الشراء</button></div>
+      <div class="row" style="margin-top:12px">
+        ${isAdmin() ? '<label style="display:flex;gap:6px;align-items:center;margin:0" title="للتشغيلات القديمة أو الجرد بأثر رجعي"><input type="checkbox" id="bOld" style="width:auto"> سماح بصلاحية قديمة (بأثر رجعي)</label>' : ''}
+        <span class="spacer"></span><b id="btotal">0.00</b><button class="b pri" id="bsave">حفظ فاتورة الشراء</button></div>
     </div>
     <div class="card"><h2>آخر فواتير الشراء</h2><div id="plist" class="muted">...</div></div>`;
   $('invDate').value = new Date().toISOString().slice(0, 10);
@@ -923,6 +925,14 @@ async function addBuyLine(drugId) {
   renderBuyLines();
 }
 
+/** A month before this one: the app refuses it, so the row says so before the save. */
+function expiryPast(v) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(v || ''));
+  if (!m) return false;
+  const now = new Date();
+  return Number(m[1]) * 100 + Number(m[2]) < now.getFullYear() * 100 + (now.getMonth() + 1);
+}
+
 function buyLineField(i, key, value) {
   S.buy.lines[i][key] = value;
   if (key === 'qty' || key === 'cost') renderBuyTotal();
@@ -945,7 +955,7 @@ function renderBuyLines() {
       <td>${esc(l.name)}</td>
       <td><input style="width:80px;padding:4px" type="number" min="1" value="${l.qty}" onchange="buyLineField(${i},'qty',this.value)"></td>
       <td><input style="width:110px;padding:4px" value="${esc(l.batch_no)}" onchange="buyLineField(${i},'batch_no',this.value)"></td>
-      <td><input style="width:110px;padding:4px" placeholder="2027-06" value="${esc(l.expiry)}" onchange="buyLineField(${i},'expiry',this.value)"></td>
+      <td><input style="width:110px;padding:4px${expiryPast(l.expiry) ? ';border-color:#b91c1c;background:#fff1f1' : ''}" placeholder="2027-06" value="${esc(l.expiry)}" onchange="buyLineField(${i},'expiry',this.value)">${expiryPast(l.expiry) ? '<div class="small" style="color:#b91c1c">عدّت</div>' : ''}</td>
       <td><input style="width:100px;padding:4px" type="number" step="0.01" value="${esc(l.cost)}" onchange="buyLineField(${i},'cost',this.value)"></td>
       <td><input style="width:100px;padding:4px" type="number" step="0.01" value="${esc(l.sell_price)}" onchange="buyLineField(${i},'sell_price',this.value)"></td>
       <td><button class="sm" onclick="buyLineRemove(${i})">✕</button></td></tr>`).join('')}
@@ -961,6 +971,7 @@ async function savePurchase() {
     if (!Number(l.cost)) return toast('سعر التكلفة مطلوب للصنف ' + l.name, 'bad');
   }
   const r = await run(() => api('purchase_save', {
+    allow_expired: !!($('bOld') && $('bOld').checked),
     supplier: $('sup').value.trim(),
     supplier_invoice_no: $('invNo').value.trim(),
     invoice_date: $('invDate').value,

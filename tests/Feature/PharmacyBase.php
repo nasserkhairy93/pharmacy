@@ -52,6 +52,8 @@ abstract class PharmacyBase extends TestCase
     protected function buy(int $drugId, int $qty, string $expiry, string $cost = '5.00', string $batchNo = '-'): array
     {
         return $this->api('purchase_save', [
+            // tests need stock that is already old on the shelf, which the app only lets an admin record
+            'allow_expired' => true,
             'supplier' => 'مورد تجريبي', 'supplier_invoice_no' => 'INV-' . $batchNo, 'invoice_date' => '2026-12-01',
             'lines' => [['drug_id' => $drugId, 'qty' => $qty, 'batch_no' => $batchNo, 'expiry' => $expiry, 'cost' => $cost]],
         ]);

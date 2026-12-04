@@ -688,7 +688,11 @@ class Pharmacy
         $invoiceNo = trim((string) ($b['supplier_invoice_no'] ?? ''));
         $invoiceDate = trim((string) ($b['invoice_date'] ?? '')) ?: self::today();
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invoiceDate)) throw new PharmacyException('Invoice date must be YYYY-MM-DD', 422);
-        return DB::transaction(function () use ($supplierName, $lines, $invoiceNo, $invoiceDate, $me) {
+        // An expired batch does not go on the shelf by accident. Only an admin can record one on purpose.
+        $allowExpired = !empty($b['allow_expired']) && ($me['role'] ?? '') === 'admin';
+        $today = self::today();
+
+        return DB::transaction(function () use ($supplierName, $lines, $invoiceNo, $invoiceDate, $me, $allowExpired, $today) {
             $sup = DB::selectOne('SELECT * FROM suppliers WHERE name=?', [$supplierName]);
             $supplierId = $sup ? (int) $sup->id : (function () use ($supplierName) {
                 DB::insert('INSERT INTO suppliers(name,phone) VALUES(?,?)', [$supplierName, '']);
@@ -707,6 +711,10 @@ class Pharmacy
                 if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
                 if ($cost <= 0) throw new PharmacyException('Cost must be positive', 422);
                 $expiry = self::expiry((string) ($ln['expiry'] ?? ''));
+                if (!$allowExpired && $expiry < $today) {
+                    throw new PharmacyException('الصلاحية ' . $expiry . ' عدّت، مش ينفع تدخل المخزون. راجع التاريخ، '
+                        . 'ولو بتسجل تشغيلة قديمة بأثر رجعي المدير بس يقدر يسمح بها.', 422);
+                }
                 $batchNo = trim((string) ($ln['batch_no'] ?? '')) ?: '-';
                 DB::insert('INSERT INTO batches(drug_id,batch_no,expiry,qty_on_hand,cost_cents) VALUES(?,?,?,?,?)',
                     [$drug['id'], $batchNo, $expiry, $qty, $cost]);
