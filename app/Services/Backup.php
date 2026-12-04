@@ -42,7 +42,7 @@ class Backup
     {
         $dir = $dir ?: $this->dir();
         if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-            throw new PharmacyException('Cannot create the backup folder: ' . $dir, 500);
+            throw new PharmacyException('مش قادر أعمل مجلد النسخ: ' . $dir, 500);
         }
         $target = $this->freeName($dir);
 
@@ -51,7 +51,7 @@ class Backup
                 // the live connection, in memory or on disk: SQLite writes the copy itself
                 DB::getPdo()->exec('VACUUM INTO ' . DB::getPdo()->quote($target));
             } else {
-                if (!is_file($source)) throw new PharmacyException('The database file was not found: ' . $source, 404);
+                if (!is_file($source)) throw new PharmacyException('ملف قاعدة البيانات مش موجود: ' . $source, 404);
                 $pdo = new \PDO('sqlite:' . $source);
                 $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
                 $pdo->exec('VACUUM INTO ' . $pdo->quote($target));
@@ -60,13 +60,13 @@ class Backup
             throw $e;
         } catch (\Throwable $e) {
             @unlink($target);
-            throw new PharmacyException('The backup could not be written: ' . $e->getMessage(), 500);
+            throw new PharmacyException('النسخة ما اتكتبتش: ' . $e->getMessage(), 500);
         }
 
         $check = $this->check($target);
         if (!$check['ok']) {
             @unlink($target);
-            throw new PharmacyException('The copy came out broken and was deleted: ' . $check['detail'], 500);
+            throw new PharmacyException('النسخة طلعت تالفة واتمسحت: ' . $check['detail'], 500);
         }
 
         return ['file' => $target, 'name' => basename($target), 'bytes' => (int) filesize($target),
@@ -95,22 +95,22 @@ class Backup
     {
         $check = $this->check($file);
         if (!$check['ok']) {
-            throw new PharmacyException('This file cannot be used as a backup: ' . $check['detail'], 422);
+            throw new PharmacyException('الملف ده ما ينفعش يكون نسخة: ' . $check['detail'], 422);
         }
         $target = $target ?: $this->databasePath();
-        if (!$target) throw new PharmacyException('The live database is not a file, so it cannot be replaced here', 409);
+        if (!$target) throw new PharmacyException('قاعدة البيانات الشغالة مش ملف، فمش ممكن تتبدل من هنا', 409);
 
         $safety = null;
         if (is_file($target)) {
             $safety = $target . '.before-restore-' . date('Ymd-His');
-            if (!@copy($target, $safety)) throw new PharmacyException('Could not keep a copy of the current database first', 500);
+            if (!@copy($target, $safety)) throw new PharmacyException('مش قادر أحتفظ بنسخة من قاعدة البيانات الحالية الأول', 500);
         }
-        if (!@copy($file, $target)) throw new PharmacyException('Could not write the database file', 500);
+        if (!@copy($file, $target)) throw new PharmacyException('مش قادر أكتب ملف قاعدة البيانات', 500);
 
         $after = $this->check($target);
         if (!$after['ok']) {
             if ($safety) @copy($safety, $target);
-            throw new PharmacyException('The restore came out broken and the old database was put back', 500);
+            throw new PharmacyException('الاستعادة طلعت تالفة ورجّعت قاعدة البيانات القديمة', 500);
         }
 
         return ['restored' => $file, 'database' => $target, 'safety_copy' => $safety, 'detail' => $after['detail']];

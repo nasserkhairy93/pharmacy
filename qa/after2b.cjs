@@ -1,0 +1,31 @@
+const puppeteer = require('/tmp/pp/node_modules/puppeteer-core');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const b = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'], headless: 'new' });
+  const p = await b.newPage();
+  await p.setViewport({ width: 1366, height: 820 });
+  await p.goto('http://127.0.0.1:8162', { waitUntil: 'networkidle2' });
+  await p.type('#loginForm input[name=u]', 'admin');
+  await p.type('#loginForm input[name=p]', 'test1234');
+  await p.click('#loginForm button');
+  await p.waitForSelector('.stat', { timeout: 20000 });
+  await p.evaluate(() => { const t = [...document.querySelectorAll('#tabs button')].find((x) => x.dataset.tab === 'buy'); t.click(); });
+  await sleep(1200);
+  const r = await p.evaluate(async () => {
+    document.getElementById('sup').value = 'مورد تجربة';
+    const q = document.getElementById('bq'); q.value = 'PANADOL'; q.dispatchEvent(new Event('input'));
+    await new Promise((x) => setTimeout(x, 1000));
+    const r0 = document.querySelector('#bres .r'); if (r0) r0.click();
+    await new Promise((x) => setTimeout(x, 800));
+    const rows = document.querySelectorAll('#blines tbody tr');
+    const ins = rows[rows.length - 1].querySelectorAll('input');
+    ins[0].value = '5'; ins[0].dispatchEvent(new Event('change'));
+    ins[2].value = '2025-01'; ins[2].dispatchEvent(new Event('change'));
+    ins[3].value = '5.00'; ins[3].dispatchEvent(new Event('change'));
+    await new Promise((x) => setTimeout(x, 500));
+    return { marked: document.querySelector('#blines').innerText.includes('عدّت') };
+  });
+  await p.screenshot({ path: '/downloads/qa28/after2-expiry-marked.png' });
+  console.log(JSON.stringify(r));
+  await b.close();
+})();

@@ -74,14 +74,14 @@ class ApiController extends Controller
     public function login(Request $r, Pharmacy $ph): JsonResponse
     {
         $key = 'login:' . $r->ip();
-        if (RateLimiter::tooManyAttempts($key, 10)) return $this->fail('Too many attempts. Wait a minute.', 429);
+        if (RateLimiter::tooManyAttempts($key, 10)) return $this->fail('محاولات كتير. استنى دقيقة.', 429);
         $name = (string) $r->input('username', '');
         $pw = (string) $r->input('password', '');
         $u = ($name !== '' && $pw !== '') ? $ph->authenticate($name, $pw) : null;
         if (!$u) {
             RateLimiter::hit($key, 60);
 
-            return $this->fail('Wrong username or password', 401);
+            return $this->fail('اسم المستخدم أو كلمة السر غلط', 401);
         }
         RateLimiter::clear($key);
         $r->session()->regenerate();
@@ -125,7 +125,7 @@ class ApiController extends Controller
     public function me(Request $r, Pharmacy $ph): JsonResponse
     {
         $u = $this->user($r);
-        if (!$u) return $this->fail('Not logged in', 401);
+        if (!$u) return $this->fail('مش مسجل دخول', 401);
 
         return response()->json(['user' => $ph->publicUser($u), 'settings' => $ph->settings()]);
     }
@@ -133,18 +133,18 @@ class ApiController extends Controller
     /** The Excel import report, straight from the machine the app runs on. */
     public function importReport(Request $r, StockImport $import)
     {
-        if (!$this->user($r)) return $this->fail('Not logged in', 401);
+        if (!$this->user($r)) return $this->fail('مش مسجل دخول', 401);
         $path = $import->reportPath();
-        if (!is_file($path)) return $this->fail('No import report yet', 404);
+        if (!is_file($path)) return $this->fail('مفيش تقرير استيراد لحد دلوقتي', 404);
 
         return response()->download($path, 'stock_import_report.xlsx');
     }
 
     public function act(Request $r, Pharmacy $ph, StockImport $import, string $action): JsonResponse
     {
-        if (!array_key_exists($action, self::ACTIONS)) return $this->fail('Unknown action', 404);
+        if (!array_key_exists($action, self::ACTIONS)) return $this->fail('إجراء مش معروف', 404);
         $u = $this->user($r);
-        if (!$u) return $this->fail('Not logged in', 401);
+        if (!$u) return $this->fail('مش مسجل دخول', 401);
         $need = self::ACTIONS[$action];
         if ($need !== null) {
             $ok = false;
@@ -154,7 +154,7 @@ class ApiController extends Controller
                     break;
                 }
             }
-            if (!$ok) return $this->fail('Not allowed: your role lacks permission for this', 403);
+            if (!$ok) return $this->fail('مش مسموح: دورك ما لوش صلاحية للحاجة دي', 403);
         }
         $b = $r->json()->all() ?: $r->all();
 
@@ -169,8 +169,8 @@ class ApiController extends Controller
     public function prescriptionUpload(Request $r, Pharmacy $ph): JsonResponse
     {
         $u = $this->user($r);
-        if (!$u) return $this->fail('Not logged in', 401);
-        if (!$ph->can($u, 'sell')) return $this->fail('Not allowed: your role lacks permission for this', 403);
+        if (!$u) return $this->fail('مش مسجل دخول', 401);
+        if (!$ph->can($u, 'sell')) return $this->fail('مش مسموح: دورك ما لوش صلاحية للحاجة دي', 403);
 
         try {
             return response()->json($ph->prescriptionSave((int) $r->input('sale_id'), $r->file('photo'), $u));
@@ -183,7 +183,7 @@ class ApiController extends Controller
     public function prescriptionFile(Request $r, Pharmacy $ph, int $id)
     {
         $u = $this->user($r);
-        if (!$u) return $this->fail('Not logged in', 401);
+        if (!$u) return $this->fail('مش مسجل دخول', 401);
         $row = $ph->prescriptionRow($id);
         if (!$row || !$row['exists']) return $this->fail('الصورة مش موجودة', 404);
 
@@ -301,6 +301,6 @@ class ApiController extends Controller
             case 'backup_now': return $this->backupNow($u);
         }
 
-        throw new PharmacyException('Unknown action', 404);
+        throw new PharmacyException('إجراء مش معروف', 404);
     }
 }

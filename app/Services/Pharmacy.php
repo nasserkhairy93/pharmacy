@@ -112,7 +112,7 @@ class Pharmacy
         if ($text === '') return 0;
         $text = str_replace([',', ' ', '٫'], ['', '', '.'], $text);
         if (!preg_match('/^(-)?(\d+)(?:\.(\d{1,9}))?$/', $text, $m)) {
-            throw new PharmacyException('Not a valid amount: ' . $value, 422);
+            throw new PharmacyException('المبلغ مش صحيح: ' . $value, 422);
         }
         $sign = ($m[1] ?? '') === '-' ? -1 : 1;
         $frac = (int) substr(str_pad($m[3] ?? '', 2, '0'), 0, 2);
@@ -165,14 +165,14 @@ class Pharmacy
         }
         if (array_key_exists('near_expiry_days', $b)) {
             $d = (int) $b['near_expiry_days'];
-            if ($d < 1 || $d > 730) throw new PharmacyException('near_expiry_days must be 1..730', 422);
+            if ($d < 1 || $d > 730) throw new PharmacyException('أيام قرب الانتهاء لازم تكون من ١ لـ٧٣٠', 422);
             $this->setSetting('near_expiry_days', (string) $d);
             $changes[] = 'near_expiry_days=' . $d;
         }
         if (array_key_exists('max_discount_pct', $b)) {
             $raw = trim((string) $b['max_discount_pct']);
             if ($raw === '' || !preg_match('/^\d{1,3}$/', $raw) || (int) $raw > 100) {
-                throw new PharmacyException('max_discount_pct must be 0..100', 422);
+                throw new PharmacyException('أقصى خصم لازم يكون من ٠ لـ١٠٠', 422);
             }
             $this->setSetting('max_discount_pct', (string) (int) $raw);
             $changes[] = 'max_discount_pct=' . (int) $raw;
@@ -190,7 +190,7 @@ class Pharmacy
         if (array_key_exists('vat_pct', $b)) {
             $raw = trim((string) $b['vat_pct']);
             if ($raw === '' || !preg_match('/^\d{1,3}$/', $raw) || (int) $raw > 100) {
-                throw new PharmacyException('vat_pct must be 0..100', 422);
+                throw new PharmacyException('نسبة الضريبة لازم تكون من ٠ لـ١٠٠', 422);
             }
             $this->setSetting('vat_pct', (string) (int) $raw);
             $changes[] = 'vat_pct=' . (int) $raw;
@@ -200,19 +200,19 @@ class Pharmacy
             if (!array_key_exists($key, $b)) continue;
             $v = trim((string) $b[$key]);
             if (mb_strlen($v) > $max) throw new PharmacyException($key . ' is too long (max ' . $max . ')', 422);
-            if ($key === 'pharmacy_name' && $v === '') throw new PharmacyException('pharmacy_name is required', 422);
+            if ($key === 'pharmacy_name' && $v === '') throw new PharmacyException('اسم الصيدلية مطلوب', 422);
             $this->setSetting($key, $v);
             $changes[] = $key . '=' . $v;
         }
         if (array_key_exists('low_stock_days', $b)) {
             $d = (int) $b['low_stock_days'];
-            if ($d < 0 || $d > 180) throw new PharmacyException('low_stock_days must be 0..180', 422);
+            if ($d < 0 || $d > 180) throw new PharmacyException('أيام المخزون الواطي لازم تكون من ٠ لـ١٨٠', 422);
             $this->setSetting('low_stock_days', (string) $d);
             $changes[] = 'low_stock_days=' . $d;
         }
         if (array_key_exists('shift_max_hours', $b)) {
             $h = (int) $b['shift_max_hours'];
-            if ($h < 1 || $h > 48) throw new PharmacyException('shift_max_hours must be 1..48', 422);
+            if ($h < 1 || $h > 48) throw new PharmacyException('أقصى مدة وردية لازم تكون من ١ لـ٤٨ ساعة', 422);
             $this->setSetting('shift_max_hours', (string) $h);
             $changes[] = 'shift_max_hours=' . $h;
         }
@@ -314,16 +314,16 @@ class Pharmacy
         $fullName = trim((string) ($b['full_name'] ?? ''));
         $password = (string) ($b['password'] ?? '');
         $active = array_key_exists('active', $b) ? ((int) $b['active'] ? 1 : 0) : 1;
-        if (!in_array($role, self::ROLES, true)) throw new PharmacyException('Unknown role', 422);
+        if (!in_array($role, self::ROLES, true)) throw new PharmacyException('الدور مش معروف', 422);
 
         if ($id) {
             $u = DB::selectOne('SELECT * FROM ph_users WHERE id=?', [$id]);
-            if (!$u) throw new PharmacyException('User not found', 404);
-            if ($username === '') throw new PharmacyException('Username is required', 422);
+            if (!$u) throw new PharmacyException('المستخدم مش موجود', 404);
+            if ($username === '') throw new PharmacyException('اسم المستخدم مطلوب', 422);
             $other = DB::selectOne('SELECT id FROM ph_users WHERE username=? AND id<>?', [$username, $id]);
-            if ($other) throw new PharmacyException('Username already exists', 409);
+            if ($other) throw new PharmacyException('اسم المستخدم موجود بالفعل', 409);
             if ($u->role === 'admin' && $role !== 'admin' && $this->activeAdmins() <= 1) {
-                throw new PharmacyException('This is the last active admin: make another admin first', 409);
+                throw new PharmacyException('ده آخر مدير شغال: اعمل مدير تاني الأول', 409);
             }
             DB::update('UPDATE ph_users SET username=?, full_name=?, role=?, active=? WHERE id=?',
                 [$username, $fullName, $role, $active, $id]);
@@ -337,9 +337,9 @@ class Pharmacy
             return ['id' => $id];
         }
 
-        if ($username === '' || mb_strlen($username) < 3) throw new PharmacyException('Username needs at least 3 characters', 422);
+        if ($username === '' || mb_strlen($username) < 3) throw new PharmacyException('اسم المستخدم لازم ٣ حروف على الأقل', 422);
         if (DB::selectOne('SELECT id FROM ph_users WHERE username=?', [$username])) {
-            throw new PharmacyException('Username already exists', 409);
+            throw new PharmacyException('اسم المستخدم موجود بالفعل', 409);
         }
         $this->setPassword(0, $password, $username, $fullName, $role);
         $newId = (int) DB::getPdo()->lastInsertId();
@@ -356,7 +356,7 @@ class Pharmacy
     public function changePassword(array $me, string $current, string $password): array
     {
         $u = DB::selectOne('SELECT * FROM ph_users WHERE id=?', [$me['id']]);
-        if (!$u || !password_verify($current, $u->password_hash)) throw new PharmacyException('Current password is wrong', 422);
+        if (!$u || !password_verify($current, $u->password_hash)) throw new PharmacyException('كلمة السر الحالية غلط', 422);
         $this->setPassword((int) $me['id'], $password);
 
         return ['ok' => true];
@@ -364,7 +364,7 @@ class Pharmacy
 
     private function setPassword(int $id, string $password, string $username = '', string $fullName = '', string $role = ''): void
     {
-        if (mb_strlen($password) < 8) throw new PharmacyException('Password needs at least 8 characters', 422);
+        if (mb_strlen($password) < 8) throw new PharmacyException('كلمة السر لازم ٨ حروف على الأقل', 422);
         $hash = password_hash($password, PASSWORD_DEFAULT);
         if ($id) {
             DB::update('UPDATE ph_users SET password_hash=? WHERE id=?', [$hash, $id]);
@@ -438,7 +438,7 @@ class Pharmacy
     public function drug(int $id): array
     {
         $r = DB::selectOne('SELECT * FROM drugs WHERE id=?', [$id]);
-        if (!$r) throw new PharmacyException('Drug not found', 404);
+        if (!$r) throw new PharmacyException('الصنف مش موجود', 404);
         $out = $this->drugOut($r);
         $out['spec_proposal'] = $this->specProposal($out);
 
@@ -645,7 +645,7 @@ class Pharmacy
     public function drugByBarcode(string $code): array
     {
         $r = DB::selectOne('SELECT * FROM drugs WHERE barcode=? AND active=1', [trim($code)]);
-        if (!$r) throw new PharmacyException('No drug with barcode ' . $code, 404);
+        if (!$r) throw new PharmacyException('مفيش صنف بالباركود ده: ' . $code, 404);
 
         return $this->drugOut($r);
     }
@@ -654,7 +654,7 @@ class Pharmacy
     {
         $id = (int) ($b['id'] ?? 0);
         $nameEn = mb_strtoupper(trim((string) ($b['name_en'] ?? '')));
-        if ($nameEn === '') throw new PharmacyException('The drug name is required', 422);
+        if ($nameEn === '') throw new PharmacyException('اسم الصنف مطلوب', 422);
         $nameAr = trim((string) ($b['name_ar'] ?? ''));
         $ingredient = trim((string) ($b['active_ingredient'] ?? ''));
         $manufacturer = trim((string) ($b['manufacturer'] ?? ''));
@@ -664,14 +664,14 @@ class Pharmacy
         $minStock = max(0, (int) ($b['min_stock'] ?? 5));
         $spb = $b['strips_per_box'] ?? null;
         $spb = ($spb === null || $spb === '') ? null : max(1, (int) $spb);
-        if ($price < 0) throw new PharmacyException('Price cannot be negative', 422);
+        if ($price < 0) throw new PharmacyException('السعر ما ينفعش يكون بالسالب', 422);
 
         if ($barcode !== null) {
             $other = DB::selectOne('SELECT id, name_en FROM drugs WHERE barcode=? AND id<>?', [$barcode, $id]);
-            if ($other) throw new PharmacyException('This barcode is already linked to: ' . $other->name_en, 409);
+            if ($other) throw new PharmacyException('الباركود ده متسجل على: ' . $other->name_en, 409);
         }
         $dup = DB::selectOne('SELECT id FROM drugs WHERE name_en=? AND manufacturer=? AND id<>?', [$nameEn, $manufacturer, $id]);
-        if ($dup) throw new PharmacyException('A drug with this name and manufacturer already exists', 409);
+        if ($dup) throw new PharmacyException('فيه صنف بنفس الاسم والشركة بالفعل', 409);
 
         $key = Arabic::searchKey($nameEn, $nameAr, $ingredient, $manufacturer);
         $skel = Arabic::skeletonKey($nameEn, $nameAr, $ingredient, $manufacturer);
@@ -716,7 +716,7 @@ class Pharmacy
     public function importCatalog(string $path): int
     {
         $open = str_ends_with($path, '.gz') ? gzopen($path, 'r') : fopen($path, 'r');
-        if (!$open) throw new PharmacyException('Cannot open the catalog file: ' . $path, 422);
+        if (!$open) throw new PharmacyException('مش قادر أفتح ملف الكتالوج: ' . $path, 422);
         $head = str_ends_with($path, '.gz') ? gzgets($open) : fgets($open);
         $header = str_getcsv(trim((string) $head));
         $at = array_flip($header);
@@ -767,12 +767,12 @@ class Pharmacy
     public function purchaseSave(array $b, array $me): array
     {
         $supplierName = trim((string) ($b['supplier'] ?? ''));
-        if ($supplierName === '') throw new PharmacyException('Supplier name is required', 422);
+        if ($supplierName === '') throw new PharmacyException('اسم المورد مطلوب', 422);
         $lines = $b['lines'] ?? [];
-        if (!is_array($lines) || !$lines) throw new PharmacyException('Invoice needs at least one line', 422);
+        if (!is_array($lines) || !$lines) throw new PharmacyException('الفاتورة محتاجة صنف واحد على الأقل', 422);
         $invoiceNo = trim((string) ($b['supplier_invoice_no'] ?? ''));
         $invoiceDate = trim((string) ($b['invoice_date'] ?? '')) ?: self::today();
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invoiceDate)) throw new PharmacyException('Invoice date must be YYYY-MM-DD', 422);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invoiceDate)) throw new PharmacyException('تاريخ الفاتورة لازم يكون سنة-شهر-يوم', 422);
         // An expired batch does not go on the shelf by accident. Only an admin can record one on purpose.
         $allowExpired = !empty($b['allow_expired']) && ($me['role'] ?? '') === 'admin';
         $today = self::today();
@@ -793,8 +793,8 @@ class Pharmacy
                 $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
                 $qty = (int) ($ln['qty'] ?? 0);
                 $cost = self::money($ln['cost'] ?? 0);
-                if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
-                if ($cost <= 0) throw new PharmacyException('Cost must be positive', 422);
+                if ($qty <= 0) throw new PharmacyException('الكمية لازم تكون أكبر من صفر', 422);
+                if ($cost <= 0) throw new PharmacyException('سعر التكلفة لازم يكون أكبر من صفر', 422);
                 $expiry = self::expiry((string) ($ln['expiry'] ?? ''));
                 if (!$allowExpired && $expiry < $today) {
                     throw new PharmacyException('الصلاحية ' . $expiry . ' عدّت، مش ينفع تدخل المخزون. راجع التاريخ، '
@@ -832,11 +832,11 @@ class Pharmacy
     {
         $text = trim($text);
         if (!preg_match('/^(\d{4})-(\d{2})(?:-(\d{2}))?$/', $text, $m)) {
-            throw new PharmacyException('Expiry must look like YYYY-MM', 422);
+            throw new PharmacyException('الصلاحية لازم تكون سنة-شهر (مثال 2027-06)', 422);
         }
         $year = (int) $m[1];
         $month = (int) $m[2];
-        if ($month < 1 || $month > 12) throw new PharmacyException('Expiry month must be 01..12', 422);
+        if ($month < 1 || $month > 12) throw new PharmacyException('شهر الصلاحية لازم يكون من ٠١ لـ١٢', 422);
 
         return sprintf('%04d-%02d-%02d', $year, $month, (int) date('t', mktime(0, 0, 0, $month, 1, $year)));
     }
@@ -846,9 +846,9 @@ class Pharmacy
     public function saleSave(array $b, array $me): array
     {
         $lines = $b['lines'] ?? [];
-        if (!is_array($lines) || !$lines) throw new PharmacyException('Invoice needs at least one line', 422);
+        if (!is_array($lines) || !$lines) throw new PharmacyException('الفاتورة محتاجة صنف واحد على الأقل', 422);
         $discountBp = (int) round((float) ($b['discount_pct'] ?? 0) * 100);
-        if ($discountBp < 0 || $discountBp > 10000) throw new PharmacyException('Discount must be between 0 and 100', 422);
+        if ($discountBp < 0 || $discountBp > 10000) throw new PharmacyException('الخصم لازم يكون بين ٠ و١٠٠', 422);
         $capBp = $this->maxDiscountBp();
         $isAdmin = ($me['role'] ?? '') === 'admin';
         if ($discountBp > $capBp && !$isAdmin) {
@@ -898,7 +898,7 @@ class Pharmacy
             }
             $pool = [];
             foreach ($wanted as $drugId => $qty) {
-                if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+                if ($qty <= 0) throw new PharmacyException('الكمية لازم تكون أكبر من صفر', 422);
                 $rows = DB::select('SELECT id, expiry, qty_on_hand FROM batches WHERE drug_id=? AND qty_on_hand>0 ORDER BY expiry, id', [$drugId]);
                 $pool[$drugId] = array_map(fn ($r) => ['batch_id' => (int) $r->id, 'expiry' => $r->expiry, 'qty' => (int) $r->qty_on_hand], $rows);
                 // check the whole drug first, on a copy, so the real pool is untouched for the lines
@@ -915,7 +915,7 @@ class Pharmacy
                 $qty = (int) ($ln['qty'] ?? 0);
                 $price = (isset($ln['unit_price']) && $ln['unit_price'] !== '' && $ln['unit_price'] !== null)
                     ? self::money($ln['unit_price']) : $drug['price'];
-                if ($price < 0) throw new PharmacyException('Price cannot be negative', 422);
+                if ($price < 0) throw new PharmacyException('السعر ما ينفعش يكون بالسالب', 422);
                 $official = $this->officialPrices($drug);
                 if (!in_array($price, $official, true)) {
                     if (!$mayChangePrice) {
@@ -1028,12 +1028,12 @@ class Pharmacy
      */
     private function allocate(array &$pool, int $qty, string $today, int $drugId): array
     {
-        if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
+        if ($qty <= 0) throw new PharmacyException('الكمية لازم تكون أكبر من صفر', 422);
         $sellable = array_values(array_filter($pool, fn ($b) => $b['qty'] > 0 && $b['expiry'] >= $today));
         $available = array_sum(array_column($sellable, 'qty'));
         if ($available < $qty) {
             $name = DB::selectOne('SELECT name_en FROM drugs WHERE id=?', [$drugId])->name_en ?? ('#' . $drugId);
-            throw new PharmacyException(sprintf('Only %d sellable units of %s available, %d requested', $available, $name, $qty), 409);
+            throw new PharmacyException(sprintf('المتاح للبيع %d وحدة من %s والمطلوب %d', $available, $name, $qty), 409);
         }
         $out = [];
         $need = $qty;
@@ -1052,7 +1052,7 @@ class Pharmacy
     public function saleGet(int $id, bool $withCost = true): array
     {
         $s = DB::selectOne('SELECT s.*, u.full_name cashier FROM sales s LEFT JOIN ph_users u ON u.id=s.created_by WHERE s.id=?', [$id]);
-        if (!$s) throw new PharmacyException('Sale not found', 404);
+        if (!$s) throw new PharmacyException('الفاتورة مش موجودة', 404);
         $lines = array_map(fn ($m) => $withCost ? $this->movementOut($m) : self::withoutCost($this->movementOut($m)),
             DB::select('SELECT m.*, d.name_en, d.name_ar, b.expiry, b.batch_no FROM stock_movements m
                         LEFT JOIN drugs d ON d.id=m.drug_id LEFT JOIN batches b ON b.id=m.batch_id
@@ -1725,7 +1725,7 @@ class Pharmacy
     {
         $note = trim((string) ($b['note'] ?? ''));
         $lines = $b['lines'] ?? [];
-        if (!is_array($lines)) throw new PharmacyException('Bad count lines', 422);
+        if (!is_array($lines)) throw new PharmacyException('سطور الجرد مش صحيحة', 422);
         $counted = [];
         foreach ($lines as $l) {
             if (!is_array($l)) continue;
@@ -1733,18 +1733,18 @@ class Pharmacy
             $v = $l['counted_qty'] ?? null;
             if ($batchId <= 0 || $v === null || $v === '') continue;
             $n = (int) $v;
-            if ($n < 0) throw new PharmacyException('A counted quantity cannot be negative', 422);
+            if ($n < 0) throw new PharmacyException('الكمية المعدودة ما ينفعش تكون بالسالب', 422);
             $counted[$batchId] = $n;
         }
-        if (!$counted) throw new PharmacyException('Enter at least one counted quantity', 422);
-        if (count($counted) > 2000) throw new PharmacyException('Too many lines in one count (2000 max)', 422);
+        if (!$counted) throw new PharmacyException('اكتب كمية معدودة لسطر واحد على الأقل', 422);
+        if (count($counted) > 2000) throw new PharmacyException('سطور الجرد كتير (٢٠٠٠ سطر كحد أقصى)', 422);
 
         return DB::transaction(function () use ($counted, $note, $me) {
             $reason = 'جرد' . ($note !== '' ? ': ' . $note : '');
             $adjusted = 0; $same = 0; $gain = 0; $loss = 0; $value = 0; $rows = [];
             foreach ($counted as $batchId => $n) {
                 $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
-                if (!$batch) throw new PharmacyException('Batch not found: ' . $batchId, 404);
+                if (!$batch) throw new PharmacyException('التشغيلة مش موجودة: ' . $batchId, 404);
                 $diff = $n - (int) $batch->qty_on_hand;
                 if ($diff === 0) { $same++; continue; }
                 DB::update('UPDATE batches SET qty_on_hand=? WHERE id=?', [$n, $batchId]);
@@ -1807,7 +1807,7 @@ class Pharmacy
                          string $ref, string $party, string $note, ?int $purchaseId, ?int $saleId,
                          ?int $returnsId, int $userId): int
     {
-        if ($qty === 0) throw new PharmacyException('A stock movement cannot be zero', 422);
+        if ($qty === 0) throw new PharmacyException('حركة المخزون ما ينفعش تكون صفر', 422);
         DB::insert('INSERT INTO stock_movements(at,type,drug_id,batch_id,qty,unit_price_cents,unit_cost_cents,ref,party,note,purchase_id,sale_id,returns_movement_id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId]);
 
@@ -2106,13 +2106,13 @@ class Pharmacy
         $moveId = (int) ($b['sale_movement_id'] ?? 0);
         $qty = (int) ($b['qty'] ?? 0);
         $wanted = (string) ($b['refund'] ?? 'auto');
-        if (!in_array($wanted, ['auto', 'cash', 'credit'], true)) throw new PharmacyException('Unknown refund method', 422);
+        if (!in_array($wanted, ['auto', 'cash', 'credit'], true)) throw new PharmacyException('طريقة الاسترداد مش معروفة', 422);
 
         return DB::transaction(function () use ($moveId, $qty, $wanted, $me) {
             $orig = DB::selectOne("SELECT * FROM stock_movements WHERE id=? AND type='sale'", [$moveId]);
-            if (!$orig) throw new PharmacyException('Sale line not found', 404);
+            if (!$orig) throw new PharmacyException('سطر الفاتورة مش موجود', 404);
             $left = $this->returnableQty($moveId);
-            if ($qty <= 0 || $qty > $left) throw new PharmacyException('Return quantity is more than what was sold and not yet returned', 422);
+            if ($qty <= 0 || $qty > $left) throw new PharmacyException('كمية المرتجع أكتر من اللي اتباع وما اترجعش', 422);
 
             $sale = $orig->sale_id === null ? null : DB::selectOne('SELECT * FROM sales WHERE id=?', [(int) $orig->sale_id]);
             $customerId = $sale && $sale->customer_id !== null ? (int) $sale->customer_id : null;
@@ -2155,9 +2155,9 @@ class Pharmacy
 
         return DB::transaction(function () use ($batchId, $qty, $supplier, $note, $me) {
             $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
-            if (!$batch) throw new PharmacyException('Batch not found', 404);
-            if ($qty <= 0) throw new PharmacyException('Quantity must be positive', 422);
-            if ($qty > (int) $batch->qty_on_hand) throw new PharmacyException('Batch has only ' . $batch->qty_on_hand . ' units', 409);
+            if (!$batch) throw new PharmacyException('التشغيلة مش موجودة', 404);
+            if ($qty <= 0) throw new PharmacyException('الكمية لازم تكون أكبر من صفر', 422);
+            if ($qty > (int) $batch->qty_on_hand) throw new PharmacyException('التشغيلة فيها ' . $batch->qty_on_hand . ' وحدة بس', 409);
             DB::update('UPDATE batches SET qty_on_hand=qty_on_hand-? WHERE id=?', [$qty, $batchId]);
             $ref = $this->nextRef('R');
             $id = $this->move('supplier_return', (int) $batch->drug_id, $batchId, -$qty, 0,
@@ -2230,12 +2230,12 @@ class Pharmacy
         $batchId = (int) ($b['batch_id'] ?? 0);
         $newQty = (int) ($b['new_qty'] ?? 0);
         $reason = trim((string) ($b['reason'] ?? ''));
-        if ($newQty < 0) throw new PharmacyException('New quantity must be 0 or more', 422);
-        if ($reason === '') throw new PharmacyException('A reason is required for a stock adjustment', 422);
+        if ($newQty < 0) throw new PharmacyException('الكمية الجديدة لازم تكون صفر أو أكتر', 422);
+        if ($reason === '') throw new PharmacyException('سبب التسوية مطلوب', 422);
 
         return DB::transaction(function () use ($batchId, $newQty, $reason, $me) {
             $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
-            if (!$batch) throw new PharmacyException('Batch not found', 404);
+            if (!$batch) throw new PharmacyException('التشغيلة مش موجودة', 404);
             $diff = $newQty - (int) $batch->qty_on_hand;
             if ($diff === 0) return ['id' => null, 'changed' => 0];
             DB::update('UPDATE batches SET qty_on_hand=? WHERE id=?', [$newQty, $batchId]);
@@ -2299,7 +2299,7 @@ class Pharmacy
     public function daily(?string $day = null, bool $withCost = true): array
     {
         $day = $day ?: self::today();
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) throw new PharmacyException('Date must be YYYY-MM-DD', 422);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) throw new PharmacyException('التاريخ لازم يكون سنة-شهر-يوم', 422);
         [$dayFrom, $dayTo] = self::dayBounds($day);
         $rows = DB::select("SELECT m.*, d.name_en FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
                             WHERE m.at >= ? AND m.at < ? AND m.type IN ('sale','customer_return') ORDER BY m.id", [$dayFrom, $dayTo]);
@@ -2330,7 +2330,7 @@ class Pharmacy
         $to = trim($to) !== '' ? trim($to) : $today;
         foreach ([$from, $to] as $d) {
             $ok = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
-            if (!$ok) throw new PharmacyException('Dates must look like YYYY-MM-DD', 422);
+            if (!$ok) throw new PharmacyException('التواريخ لازم تكون سنة-شهر-يوم', 422);
         }
         if ($from > $to) [$from, $to] = [$to, $from];
 
@@ -2475,7 +2475,7 @@ class Pharmacy
         $raw = $b['counted_cash'] ?? null;
         if ($raw !== null && trim((string) $raw) !== '') {
             $counted = self::money($raw);
-            if ($counted < 0) throw new PharmacyException('counted_cash must be 0 or more', 422);
+            if ($counted < 0) throw new PharmacyException('النقدية المعدودة لازم تكون صفر أو أكتر', 422);
         }
         $diff = $counted === null ? null : $counted - $shift['cash_expected'];
         // The card machine prints its own batch total, so it is counted the same way the drawer is.
@@ -2483,7 +2483,7 @@ class Pharmacy
         $rawCard = $b['counted_card'] ?? null;
         if ($rawCard !== null && trim((string) $rawCard) !== '') {
             $countedCard = self::money($rawCard);
-            if ($countedCard < 0) throw new PharmacyException('counted_card must be 0 or more', 422);
+            if ($countedCard < 0) throw new PharmacyException('مبلغ الكارت لازم يكون صفر أو أكتر', 422);
         }
         $cardDiff = $countedCard === null ? null : $countedCard - $shift['card_expected'];
         $id = (int) DB::table('shift_closes')->insertGetId([

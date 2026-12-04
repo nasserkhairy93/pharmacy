@@ -61,7 +61,7 @@ class StockImport
     public function commit(string $file, string $fixed, array $me): array
     {
         if (DB::selectOne('SELECT id FROM purchases WHERE supplier_invoice_no=?', [self::INVOICE])) {
-            throw new PharmacyException('Opening stock was already imported (OPENING-STOCK exists). Nothing changed.', 409);
+            throw new PharmacyException('المخزون الافتتاحي اتستورد قبل كده. مفيش حاجة اتغيرت.', 409);
         }
         $rows = $this->readSheet($file);
         [$good, $review, $unmatched] = $this->classify($rows);
@@ -77,7 +77,7 @@ class StockImport
             $used[] = $r;
         }
         $import = array_merge($good, $used);
-        if (!$import) throw new PharmacyException('Nothing to import: no row is matched to a drug.', 422);
+        if (!$import) throw new PharmacyException('مفيش حاجة تتستورد: ولا صف متطابق مع صنف.', 422);
 
         $result = DB::transaction(function () use ($import, $me, $rows) {
             $sup = DB::selectOne('SELECT * FROM suppliers WHERE name=?', ['Opening stock']);
@@ -123,7 +123,7 @@ class StockImport
     /** Read the first sheet into rows with the numbers and the problems we can already see. */
     public function readSheet(string $file): array
     {
-        if (!is_file($file)) throw new PharmacyException('File not found: ' . $file, 404);
+        if (!is_file($file)) throw new PharmacyException('الملف مش موجود: ' . $file, 404);
         $sheet = IOFactory::load($file)->getSheet(0)->toArray(null, true, false, false);
         $rows = [];
         foreach ($sheet as $i => $r) {
