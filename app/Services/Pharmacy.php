@@ -25,6 +25,7 @@ class Pharmacy
         'reports' => ['admin', 'pharmacist'],
         'users' => ['admin'],
         'customers_edit' => ['admin', 'pharmacist'],
+        'suppliers_edit' => ['admin', 'pharmacist'],
     ];
 
     public const ROLES = ['admin', 'pharmacist', 'cashier'];
@@ -521,6 +522,7 @@ class Pharmacy
                 $total += $cost * $qty;
             }
             DB::update('UPDATE purchases SET total_cents=? WHERE id=?', [$total, $purchaseId]);
+            $this->supplierLedger($supplierId, 'invoice', $total, '', $ref, $purchaseId, '', $me);
             $this->audit((int) $me['id'], 'purchase', $ref . ' ' . $supplierName);
 
             return ['id' => $purchaseId, 'ref' => $ref, 'total' => $total];
@@ -830,6 +832,115 @@ class Pharmacy
         }
 
         return $out;
+    }
+
+    // ------------------------------------------------------------- suppliers
+
+    /** Each supplier with what is still owed, straight from the ledger. */
+    public function supplierList(string $q = '', int $limit = 100): array
+    {
+        $limit = max(1, min($limit, 200));
+        $sql = 'SELECT s.*,
+                   COALESCE((SELECT SUM(l.amount_cents) FROM supplier_ledger l WHERE l.supplier_id=s.id),0) balance,
+                   (SELECT COUNT(*) FROM purchases p WHERE p.supplier_id=s.id) invoices,
+                   (SELECT MAX(p.at) FROM purchases p WHERE p.supplier_id=s.id) last_invoice
+                FROM suppliers s';
+        $args = [];
+        if ($q !== '') {
+            $sql .= ' WHERE s.name LIKE ? OR s.phone LIKE ?';
+            $args = ['%' . $q . '%', '%' . $q . '%'];
+        }
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone,
+            'balance' => (int) $r->balance, 'invoices' => (int) $r->invoices, 'last_invoice' => $r->last_invoice],
+            DB::select($sql . ' ORDER BY balance DESC, s.name LIMIT ' . $limit, $args));
+    }
+
+    private function supplier(int $id): array
+    {
+        $r = DB::selectOne('SELECT s.*,
+                   COALESCE((SELECT SUM(l.amount_cents) FROM supplier_ledger l WHERE l.supplier_id=s.id),0) balance
+                FROM suppliers s WHERE s.id=?', [$id]);
+        if (!$r) throw new PharmacyException('المورد مش موجود', 404);
+
+        return ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'balance' => (int) $r->balance];
+    }
+
+    private function supplierLedger(int $supplierId, string $kind, int $amount, string $method, string $ref,
+                                    ?int $purchaseId, string $note, array $me): void
+    {
+        DB::insert('INSERT INTO supplier_ledger(supplier_id,at,kind,amount_cents,method,ref,purchase_id,note,user_id) VALUES(?,?,?,?,?,?,?,?,?)',
+            [$supplierId, self::now(), $kind, $amount, $method, $ref, $purchaseId, mb_substr($note, 0, 255), (int) $me['id']]);
+    }
+
+    public function supplierSave(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $name = trim((string) ($b['name'] ?? ''));
+        if ($name === '') throw new PharmacyException('اسم المورد مطلوب', 422);
+        $phone = preg_replace('/\s+/', '', trim((string) ($b['phone'] ?? '')));
+        if ($phone !== '' && !preg_match('/^[0-9+]{6,15}$/', $phone)) throw new PharmacyException('رقم التليفون مش صح', 422);
+
+        if ($id > 0) {
+            $this->supplier($id);
+            DB::update('UPDATE suppliers SET name=?, phone=? WHERE id=?', [$name, $phone, $id]);
+            $this->audit((int) $me['id'], 'supplier_edit', $name);
+
+            return $this->supplier($id);
+        }
+        $dup = DB::selectOne('SELECT id FROM suppliers WHERE name=?', [$name]);
+        if ($dup) throw new PharmacyException('المورد ده متسجل قبل كده', 409);
+        DB::insert('INSERT INTO suppliers(name,phone) VALUES(?,?)', [$name, $phone]);
+        $newId = (int) DB::getPdo()->lastInsertId();
+        $this->audit((int) $me['id'], 'supplier_add', $name);
+
+        return $this->supplier($newId);
+    }
+
+    /** A payment or a return credit against a supplier. A new ledger line, never an edit of an invoice. */
+    public function supplierPay(array $b, array $me): array
+    {
+        $id = (int) ($b['supplier_id'] ?? 0);
+        $s = $this->supplier($id);
+        $amount = self::money($b['amount'] ?? 0);
+        if ($amount <= 0) throw new PharmacyException('المبلغ لازم يكون أكبر من صفر', 422);
+        $method = (string) ($b['method'] ?? 'cash');
+        if (!in_array($method, ['cash', 'transfer', 'return'], true)) throw new PharmacyException('طريقة الدفع مش معروفة', 422);
+        $note = trim((string) ($b['note'] ?? ''));
+        if ($method === 'return' && $note === '') throw new PharmacyException('اكتب سبب المرتجع في الملاحظة', 422);
+
+        $this->supplierLedger($id, $method === 'return' ? 'return' : 'payment', -$amount, $method, 'PAY', null, $note, $me);
+        $this->audit((int) $me['id'], 'supplier_payment', $s['name'] . ' ' . number_format($amount / 100, 2, '.', '') . ' ' . $method);
+        if ($amount > $s['balance'] && $s['balance'] > 0) {
+            $this->audit((int) $me['id'], 'supplier_prepay', $s['name'] . ' paid over the balance');
+        }
+
+        return $this->supplier($id);
+    }
+
+    public function supplierStatement(int $id): array
+    {
+        $s = $this->supplier($id);
+        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => $r->at, 'kind' => $r->kind,
+            'amount' => (int) $r->amount_cents, 'method' => $r->method, 'ref' => $r->ref, 'note' => $r->note,
+            'by' => $r->full_name],
+            DB::select('SELECT l.*, u.full_name FROM supplier_ledger l LEFT JOIN ph_users u ON u.id=l.user_id
+                        WHERE l.supplier_id=? ORDER BY l.id DESC LIMIT 300', [$id]));
+        $purchases = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'total' => (int) $r->total_cents,
+            'invoice_date' => $r->invoice_date, 'at' => $r->at],
+            DB::select('SELECT * FROM purchases WHERE supplier_id=? ORDER BY id DESC LIMIT 30', [$id]));
+
+        return ['supplier' => $s, 'ledger' => $ledger, 'purchases' => $purchases];
+    }
+
+    /** What the pharmacy owes every supplier together, for the reports screen. */
+    public function owedSuppliers(): array
+    {
+        $rows = $this->supplierList('', 200);
+        $owed = array_values(array_filter($rows, fn ($r) => $r['balance'] > 0));
+        $total = array_sum(array_map(fn ($r) => $r['balance'], $owed));
+
+        return ['total' => $total, 'count' => count($owed), 'rows' => array_slice($owed, 0, 10)];
     }
 
     // ------------------------------------------------------------- customers

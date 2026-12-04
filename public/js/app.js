@@ -46,6 +46,7 @@ const can = (perm) => {
     adjust: ['admin', 'pharmacist'], reports: ['admin', 'pharmacist'], users: ['admin'],
     costs: ['admin', 'pharmacist'], price_edit: ['admin', 'pharmacist'],
     customers_edit: ['admin', 'pharmacist'],
+    suppliers_edit: ['admin', 'pharmacist'],
   };
   return (map[perm] || []).includes(r);
 };
@@ -109,6 +110,7 @@ const TABS = [
   ['drugs', 'الأصناف', null],
   ['barcode', 'الباركود', 'drugs_edit'],
   ['customers', 'العملاء', null],
+  ['suppliers', 'الموردين', 'purchase'],
   ['reports', 'التقارير', 'reports'],
   ['shift', 'الوردية', 'sell'],
   ['users', 'المستخدمين', 'users'],
@@ -138,7 +140,7 @@ function shell() {
 }
 
 function renderTab() {
-  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, customers: customersView, alerts: alertsView,
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, customers: customersView, suppliers: suppliersView, alerts: alertsView,
     drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
   (map[S.tab] || homeView)();
 }
@@ -916,6 +918,101 @@ function printLabel(l) {
   setTimeout(() => window.print(), 80);
 }
 
+/* --------------------------------------------------------------- suppliers */
+
+async function suppliersView() {
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">الموردين</h2><span class="spacer"></span>
+        <input id="sq" placeholder="بحث بالاسم أو التليفون" style="max-width:260px">
+        ${can('suppliers_edit') ? '<button class="b pri" onclick="supplierForm()">+ مورد جديد</button>' : ''}</div>
+      <div class="muted small" style="margin-top:6px">الرصيد = فواتير الشراء ناقص اللي اتدفع والمرتجعات. أي دفعة سطر جديد في الدفتر، مش تعديل على فاتورة قديمة.</div>
+      <div id="srows" style="margin-top:10px" class="muted">...</div>
+    </div>`;
+  const load = async () => {
+    const r = await run(() => api('suppliers', { q: $('sq').value.trim(), limit: 100 }));
+    if (!r) return;
+    $('srows').innerHTML = r.rows.length ? `<table><thead><tr><th>المورد</th><th>التليفون</th><th class="num">علينا له</th><th class="num">فواتير</th><th>آخر فاتورة</th><th></th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td class="small">${esc(x.phone || '—')}</td>
+        <td class="num">${x.balance > 0 ? `<b style="color:#b00020">${money(x.balance)}</b>` : (x.balance < 0 ? `<span class="muted">دفعة مقدمة ${money(-x.balance)}</span>` : '—')}</td>
+        <td class="num">${x.invoices}</td><td class="small">${esc((x.last_invoice || '').slice(0, 10) || '—')}</td>
+        <td><button class="sm" onclick="supplierStatementDlg(${x.id})">كشف حساب</button>
+          ${can('suppliers_edit') ? `<button class="sm" onclick="supplierPayDlg(${x.id},${x.balance})">دفعة</button>
+          <button class="sm" onclick="supplierForm(${x.id})">تعديل</button>` : ''}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">مفيش موردين لسه. أول فاتورة شراء بتعمل المورد لوحده.</div>';
+  };
+  $('sq').oninput = debounce(load, 250);
+  load();
+}
+
+async function supplierForm(id) {
+  const s = id ? (await run(() => api('suppliers', { q: '', limit: 200 })) || { rows: [] }).rows.find((x) => x.id === id)
+    : { name: '', phone: '' };
+  if (!s) return;
+  modal(`<h3 style="margin-top:0">${id ? 'تعديل مورد' : 'مورد جديد'}</h3>
+    <label>الاسم</label><input id="sn" value="${esc(s.name)}">
+    <label>التليفون</label><input id="sp" value="${esc(s.phone || '')}" inputmode="tel">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('sGo').onclick = () => run(async () => {
+    const r = await api('supplier_save', { id: id || 0, name: $('sn').value.trim(), phone: $('sp').value.trim() });
+    closeModal();
+    toast('اتحفظ المورد ' + r.name, 'ok');
+    suppliersView();
+  });
+}
+
+function supplierPayDlg(id, balance) {
+  modal(`<h3 style="margin-top:0">دفعة للمورد</h3>
+    <div class="muted small">${balance > 0 ? `علينا له ${money(balance)} ج.م` : 'مفيش رصيد عليه'}</div>
+    <label>المبلغ (جنيه)</label><input id="spAmt" type="number" min="0" step="0.5" value="${balance > 0 ? (balance / 100).toFixed(2) : ''}">
+    <label>الطريقة</label>
+    <select id="spMethod"><option value="cash">نقدي</option><option value="transfer">تحويل بنكي</option><option value="return">مرتجع بضاعة (خصم من الحساب)</option></select>
+    <label>ملاحظة</label><input id="spNote" placeholder="مثال: دفعة فاتورة نوفمبر">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="spGo">تسجيل</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('spGo').onclick = () => run(async () => {
+    const s = await api('supplier_pay', { supplier_id: id, amount: $('spAmt').value,
+      method: $('spMethod').value, note: $('spNote').value.trim() });
+    closeModal();
+    toast(s.balance > 0 ? 'باقي علينا ' + money(s.balance) + ' ج.م' : 'الحساب اتقفل', 'ok');
+    suppliersView();
+  });
+}
+
+async function supplierStatementDlg(id) {
+  const st = await run(() => api('supplier_statement', { id }));
+  if (!st) return;
+  const kindAr = { invoice: 'فاتورة شراء', payment: 'دفعة', return: 'مرتجع' };
+  const methodAr = { cash: 'نقدي', transfer: 'تحويل', return: 'مرتجع', '': '' };
+  modal(`<h3 style="margin-top:0">كشف حساب ${esc(st.supplier.name)}</h3>
+    <div class="row"><span class="chip ${st.supplier.balance > 0 ? 'bad' : ''}">علينا له ${money(st.supplier.balance)} ج.م</span></div>
+    <table style="margin-top:10px"><thead><tr><th>التاريخ</th><th>الحركة</th><th>الطريقة</th><th class="num">المبلغ</th><th>المرجع</th><th>بواسطة</th></tr></thead><tbody>
+    ${st.ledger.map((l) => `<tr><td class="small">${esc(l.at)}</td><td>${kindAr[l.kind] || l.kind}</td>
+      <td class="small">${esc(methodAr[l.method] || '')}</td>
+      <td class="num">${l.amount > 0 ? money(l.amount) : '−' + money(-l.amount)}</td>
+      <td class="small">${esc(l.ref || '')}</td><td class="small">${esc(l.by || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">مفيش حركة</td></tr>'}
+    </tbody></table>
+    <div class="row" style="margin-top:12px"><button class="b" id="ssPrint">طباعة الكشف</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+  $('ssPrint').onclick = () => printSupplierStatement(st, kindAr, methodAr);
+}
+
+function printSupplierStatement(st, kindAr, methodAr) {
+  const rows = st.ledger.map((l) => `<tr><td>${esc(l.at.slice(0, 10))}</td><td>${kindAr[l.kind] || l.kind}</td>
+    <td>${l.amount > 0 ? money(l.amount) : '−' + money(-l.amount)}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:11px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    <div style="text-align:center">كشف حساب مورد</div>
+    <div style="text-align:center">${esc(st.supplier.name)}${st.supplier.phone ? ' · ' + esc(st.supplier.phone) : ''}</div>
+    <hr>
+    <table style="width:100%;font-size:10px"><thead><tr><th>التاريخ</th><th>الحركة</th><th>مبلغ</th></tr></thead><tbody>${rows}</tbody></table>
+    <hr>
+    <div style="display:flex;justify-content:space-between;font-weight:700"><span>الباقي عليه</span><span>${money(st.supplier.balance)}</span></div>
+  </div>`;
+  setTimeout(() => window.print(), 80);
+}
+
 /* --------------------------------------------------------------- customers */
 
 async function customersView() {
@@ -1311,11 +1408,20 @@ async function reportsView() {
       </div>
       <div id="rsum" style="margin-top:12px" class="muted">...</div>
     </div>
+    <div class="card" id="owedCard"></div>
     <div class="card"><div class="row"><h2 style="margin:0">الأكثر مبيعاً</h2><span class="spacer"></span>
       <button class="sm" id="rByQty">بالكمية</button> <button class="sm" id="rByVal">بالمبلغ</button></div>
       <div id="rtop" style="margin-top:10px" class="muted">...</div></div>
     <div class="card"><h2>يوم بيوم</h2><div id="rdays" class="muted">...</div></div>`;
   S.report = { by: 'qty' };
+  (async () => {
+    const owed = await run(() => api('report_owed'));
+    if (!owed || !$('owedCard')) return;
+    $('owedCard').innerHTML = `<h2 style="margin:0">علينا للموردين <span class="chip bad">${money(owed.total)} ج.م</span></h2>
+      <div class="muted small">${owed.count} مورد عليهم فلوس. الرقم من دفتر الموردين مباشرة، مش عمود محفوظ.</div>
+      ${owed.rows.length ? `<table style="margin-top:8px"><thead><tr><th>المورد</th><th class="num">عليه</th></tr></thead><tbody>
+        ${owed.rows.map((x) => `<tr><td>${esc(x.name)}</td><td class="num">${money(x.balance)}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  })();
   const load = async () => {
     const from = $('rf').value, to = $('rt').value;
     const [sum, top] = await Promise.all([

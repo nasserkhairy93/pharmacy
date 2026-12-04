@@ -38,6 +38,8 @@ class ApiController extends Controller
         'barcode_lookup' => null, 'barcode_label' => null, 'barcode_save' => 'drugs_edit',
         'barcode_internal' => 'drugs_edit', 'barcode_import_preview' => 'drugs_edit', 'barcode_import_commit' => 'drugs_edit',
         'customers' => null, 'customer_get' => null, 'customer_statement' => null,
+        'supplier_save' => 'suppliers_edit', 'supplier_pay' => 'suppliers_edit', 'supplier_statement' => 'purchase',
+        'report_owed' => 'reports',
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
     ];
 
@@ -196,11 +198,14 @@ class ApiController extends Controller
             case 'customer_save': return $ph->customerSave($b, $u);
             case 'customer_pay': return $ph->customerPay($b, $u);
             case 'customer_active': return $ph->customerActive($b, $u);
+            case 'supplier_save': return $ph->supplierSave($b, $u);
+            case 'supplier_pay': return $ph->supplierPay($b, $u);
+            case 'supplier_statement': return $ph->supplierStatement($id());
+            case 'report_owed': return $ph->owedSuppliers();
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 
-            case 'suppliers': return ['rows' => array_map(fn ($r) => ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone],
-                DB::select('SELECT * FROM suppliers ORDER BY name'))];
+            case 'suppliers': return ['rows' => $ph->supplierList((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 100))];
 
             case 'purchases': return ['rows' => $ph->purchases((int) ($b['limit'] ?? 50))];
             case 'purchase_save': return $ph->purchaseSave($b, $u);
