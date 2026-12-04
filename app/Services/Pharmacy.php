@@ -893,8 +893,14 @@ class Pharmacy
 
             // total wanted per drug, so two lines of the same drug cannot oversell together
             $wanted = [];
-            foreach ($lines as $ln) {
-                $wanted[(int) $ln['drug_id']] = ($wanted[(int) $ln['drug_id']] ?? 0) + (int) ($ln['qty'] ?? 0);
+            $lineMeta = [];
+            foreach ($lines as $idx => $ln) {
+                $row = $this->drug((int) ($ln['drug_id'] ?? 0));
+                $spb = (int) ($row['strips_per_box'] ?? 0);
+                // a box leaves the shelf as its strips, and is paid for as one box
+                $pack = ((string) ($ln['unit'] ?? '') === 'b' && $spb > 1) ? $spb : 1;
+                $lineMeta[$idx] = ['pack' => $pack, 'stock_qty' => (int) ($ln['qty'] ?? 0) * $pack];
+                $wanted[(int) $ln['drug_id']] = ($wanted[(int) $ln['drug_id']] ?? 0) + $lineMeta[$idx]['stock_qty'];
             }
             $pool = [];
             foreach ($wanted as $drugId => $qty) {
@@ -910,26 +916,38 @@ class Pharmacy
             $net = 0;
             $overrides = [];
             $keep = 10000 - $discountBp;   // per-unit price is discounted, totals are the sum of line amounts
-            foreach ($lines as $ln) {
+            foreach ($lines as $idx => $ln) {
                 $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
                 $qty = (int) ($ln['qty'] ?? 0);
-                $price = (isset($ln['unit_price']) && $ln['unit_price'] !== '' && $ln['unit_price'] !== null)
-                    ? self::money($ln['unit_price']) : $drug['price'];
-                if ($price < 0) throw new PharmacyException('السعر ما ينفعش يكون بالسالب', 422);
+                $packQty = $lineMeta[$idx]['pack'];
+                $stockQty = $lineMeta[$idx]['stock_qty'];
+                $unitLabel = $packQty > 1 ? 'علبة' : ((int) ($drug['strips_per_box'] ?? 0) > 1 ? 'شريط' : '');
                 $official = $this->officialPrices($drug);
-                if (!in_array($price, $official, true)) {
+                // a box line is priced as a box, a strip line as a strip
+                $wantPrice = $packQty > 1 ? $official[0] : (count($official) > 1 ? $official[1] : $official[0]);
+                $price = (isset($ln['unit_price']) && $ln['unit_price'] !== '' && $ln['unit_price'] !== null)
+                    ? self::money($ln['unit_price']) : $wantPrice;
+                if ($price < 0) throw new PharmacyException('السعر ما ينفعش يكون بالسالب', 422);
+                if ($price !== $wantPrice) {
                     if (!$mayChangePrice) {
                         throw new PharmacyException(sprintf('الكاشير ما ينفعش يغيّر سعر %s: السعر الرسمي %s',
-                            $drug['name_en'], number_format($drug['price'] / 100, 2, '.', '')), 422);
+                            $drug['name_en'], number_format($wantPrice / 100, 2, '.', '')), 422);
                     }
                     $overrides[] = $drug['name_en'] . ' ' . number_format($price / 100, 2, '.', '');
                 }
                 $netUnit = intdiv($price * $keep + 5000, 10000);
-                foreach ($this->allocate($pool[$drug['id']], $qty, $today, $drug['id']) as [$batchId, $take]) {
+                $lineNet = $netUnit * $qty;
+                $shares = $this->allocate($pool[$drug['id']], $stockQty, $today, $drug['id']);
+                $given = 0;
+                $lastShare = count($shares) - 1;
+                foreach ($shares as $si => [$batchId, $take]) {
                     $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
                     DB::update('UPDATE batches SET qty_on_hand=qty_on_hand-? WHERE id=?', [$take, $batchId]);
+                    // the invoice money is split over the batches it came from, and lands exactly
+                    $share = $si === $lastShare ? $lineNet - $given : intdiv($lineNet * $take, max(1, $stockQty));
+                    $given += $share;
                     $this->move('sale', $drug['id'], $batchId, -$take, $netUnit, (int) $batch->cost_cents, $ref,
-                        $customer, '', null, $saleId, null, (int) $me['id']);
+                        $customer, '', null, $saleId, null, (int) $me['id'], $share, $packQty, $unitLabel);
                 }
                 $gross += $price * $qty;
                 $net += $netUnit * $qty;
@@ -1059,7 +1077,10 @@ class Pharmacy
                         WHERE m.sale_id=? ORDER BY m.id', [$id]));
         $returned = [];
         foreach ($lines as $l) {
-            $returned[$l['id']] = $this->returnableQty($l['id']);
+            // what can still come back, counted the way the cashier sold it (boxes for a box line)
+            $left = $this->returnableQty($l['id']);
+            $pack = max(1, (int) ($l['pack_qty'] ?? 1));
+            $returned[$l['id']] = $pack > 1 ? intdiv($left, $pack) : $left;
         }
 
         return ['id' => (int) $s->id, 'ref' => $s->ref, 'customer' => $s->customer,
@@ -1800,16 +1821,22 @@ class Pharmacy
             'sale_id' => $m->sale_id === null ? null : (int) $m->sale_id,
             'returns_movement_id' => $m->returns_movement_id === null ? null : (int) $m->returns_movement_id,
             'name_en' => $m->name_en ?? null, 'name_ar' => $m->name_ar ?? null,
-            'expiry' => $m->expiry ?? null, 'batch_no' => $m->batch_no ?? null];
+            'expiry' => $m->expiry ?? null, 'batch_no' => $m->batch_no ?? null,
+            'pack_qty' => max(1, (int) ($m->pack_qty ?? 1)), 'unit' => (string) ($m->unit ?? ''),
+            'amount' => (int) ($m->amount_cents ?? 0),
+            // what the cashier typed: 2 boxes, not the 40 strips they took off the shelf
+            'qty_sold' => max(1, (int) ($m->pack_qty ?? 1)) > 1
+                ? intdiv(abs((int) $m->qty), max(1, (int) ($m->pack_qty ?? 1))) : abs((int) $m->qty)];
     }
 
     private function move(string $type, int $drugId, int $batchId, int $qty, int $unitPrice, int $unitCost,
                          string $ref, string $party, string $note, ?int $purchaseId, ?int $saleId,
-                         ?int $returnsId, int $userId): int
+                         ?int $returnsId, int $userId, int $amount = 0, int $packQty = 1, string $unit = ''): int
     {
         if ($qty === 0) throw new PharmacyException('حركة المخزون ما ينفعش تكون صفر', 422);
-        DB::insert('INSERT INTO stock_movements(at,type,drug_id,batch_id,qty,unit_price_cents,unit_cost_cents,ref,party,note,purchase_id,sale_id,returns_movement_id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId]);
+        DB::insert('INSERT INTO stock_movements(at,type,drug_id,batch_id,qty,unit_price_cents,unit_cost_cents,ref,party,note,purchase_id,sale_id,returns_movement_id,user_id,amount_cents,pack_qty,unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId,
+                $amount, max(1, $packQty), mb_substr($unit, 0, 12)]);
 
         return (int) DB::getPdo()->lastInsertId();
     }
@@ -2123,12 +2150,16 @@ class Pharmacy
                 throw new PharmacyException('الفاتورة دي مش على حساب عميل، ما ينفعش رد المبلغ رصيد. اختار نقدي.', 422);
             }
 
-            DB::update('UPDATE batches SET qty_on_hand=qty_on_hand+? WHERE id=?', [$qty, (int) $orig->batch_id]);
+            // a box comes back as its strips, and is refunded as a box
+            $pack = max(1, (int) ($orig->pack_qty ?? 1));
+            $strips = $qty * $pack;
+            DB::update('UPDATE batches SET qty_on_hand=qty_on_hand+? WHERE id=?', [$strips, (int) $orig->batch_id]);
             $ref = $this->nextRef('R') . ' / ' . $orig->ref;
-            $id = $this->move('customer_return', (int) $orig->drug_id, (int) $orig->batch_id, $qty,
+            $id = $this->move('customer_return', (int) $orig->drug_id, (int) $orig->batch_id, $strips,
                 (int) $orig->unit_price_cents, (int) $orig->unit_cost_cents, $ref, $orig->party,
                 $method === 'credit' ? 'رد رصيد على الحساب' : 'رد نقدي',
-                null, $orig->sale_id === null ? null : (int) $orig->sale_id, $moveId, (int) $me['id']);
+                null, $orig->sale_id === null ? null : (int) $orig->sale_id, $moveId, (int) $me['id'],
+                -$amount, $pack, (string) ($orig->unit ?? ''));
             DB::update('UPDATE stock_movements SET refund_method=? WHERE id=?', [$method, $id]);
             if ($method === 'credit') {
                 $this->ledger($customerId, 'return', -$amount, 0, $ref, $orig->sale_id === null ? null : (int) $orig->sale_id, $me);
@@ -2308,7 +2339,8 @@ class Pharmacy
         $invoices = [];
         $items = 0;
         foreach ($rows as $m) {
-            $revenue += -(int) $m->qty * (int) $m->unit_price_cents;
+            // the money is what the row put on the invoice, not the strips it took off the shelf
+            $revenue += (int) $m->amount_cents;
             $cost += -(int) $m->qty * (int) $m->unit_cost_cents;
             if ($m->type === 'sale') {
                 $invoices[(int) $m->sale_id] = true;
@@ -2347,7 +2379,7 @@ class Pharmacy
                 COALESCE(SUM(credit_cents),0) credit
             FROM sales WHERE at > ? AND at <= ?', [$fromTs, $toTs]);
         // A customer return puts stock back, so its quantity is positive: the money out of the drawer is qty × price.
-        $refund = (int) (DB::selectOne("SELECT COALESCE(SUM(qty*unit_price_cents),0) r FROM stock_movements
+        $refund = (int) (DB::selectOne("SELECT COALESCE(SUM(-amount_cents),0) r FROM stock_movements
             WHERE type='customer_return' AND refund_method='cash' AND at > ? AND at <= ?", [$fromTs, $toTs])->r ?? 0);
 
         return ['cash' => (int) $row->cash - $refund, 'card' => (int) $row->card, 'credit' => (int) $row->credit,
@@ -2369,17 +2401,18 @@ class Pharmacy
             $day = substr((string) self::toLocal($m->at), 0, 10);
             $days[$day] = $days[$day] ?? ['date' => $day, 'revenue' => 0, 'invoices' => 0, 'units' => 0];
             if ($m->type === 'sale') {
-                $revenue += -(int) $m->qty * (int) $m->unit_price_cents;
+                $revenue += (int) $m->amount_cents;
                 $cost += -(int) $m->qty * (int) $m->unit_cost_cents;
                 $units += -(int) $m->qty;
                 $saleIds[(int) $m->sale_id] = true;
-                $days[$day]['revenue'] += -(int) $m->qty * (int) $m->unit_price_cents;
+                $days[$day]['revenue'] += (int) $m->amount_cents;
                 $days[$day]['units'] += -(int) $m->qty;
             } else {
-                $revenue -= (int) $m->qty * (int) $m->unit_price_cents;
+                // a customer return carries its money as a negative amount
+                $revenue += (int) $m->amount_cents;
                 $cost -= (int) $m->qty * (int) $m->unit_cost_cents;
-                $returns += (int) $m->qty * (int) $m->unit_price_cents;
-                $days[$day]['revenue'] -= (int) $m->qty * (int) $m->unit_price_cents;
+                $returns -= (int) $m->amount_cents;
+                $days[$day]['revenue'] += (int) $m->amount_cents;
             }
         }
         $sales = DB::select('SELECT id, ref, at, gross_cents, net_cents FROM sales WHERE at > ? AND at <= ? ORDER BY id', [$fromTs, $toTs]);
@@ -2418,7 +2451,7 @@ class Pharmacy
         $order = $by === 'value' ? 'revenue DESC' : 'qty DESC';
         $limit = max(1, min($limit, 100));
         $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, SUM(-m.qty) qty,
-                                   SUM(-m.qty*m.unit_price_cents) revenue, SUM(-m.qty*m.unit_cost_cents) cost
+                                   SUM(m.amount_cents) revenue, SUM(-m.qty*m.unit_cost_cents) cost
                             FROM stock_movements m JOIN drugs d ON d.id=m.drug_id
                             WHERE m.type='sale' AND m.at BETWEEN ? AND ?
                             GROUP BY d.id ORDER BY " . $order . ' LIMIT ' . $limit,

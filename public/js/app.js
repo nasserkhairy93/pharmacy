@@ -535,7 +535,8 @@ async function saveSale() {
   const t = cartTotals();
   const sale = await run(() => api('sale_save', {
     request_key: saleRequestKey(),
-    lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, unit_price: money(l.price) })),
+    lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, unit_price: money(l.price),
+      unit: l.unit === 'علبة' ? 'b' : (l.unit === 'شريط' ? 's' : '') })),
     discount_pct: t.pct,
     customer_id: S.saleCustomer ? S.saleCustomer.id : 0,
     credit: !!($('credit') && $('credit').checked),
@@ -606,7 +607,7 @@ function doPrint(widthMm, heightMm) {
 }
 
 function printSale(sale) {
-  const rows = sale.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${Math.abs(l.qty)}</td><td>${money(l.unit_price)}</td><td>${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
+  const rows = sale.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${l.qty_sold}${l.unit ? ' ' + esc(l.unit) : ''}</td><td>${money(l.unit_price)}</td><td>${money(l.amount)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
     ${printHead()}
     <div style="text-align:center">${esc(sale.ref)} · ${esc(sale.at)}</div>
@@ -651,8 +652,8 @@ async function taxDlg(saleId) {
 function printTaxInvoice(t) {
   const lines = t.lines.map((l, i) => `<tr><td>${i + 1}</td>
     <td>${esc(l.name_en)}${l.name_ar ? `<br><small>${esc(l.name_ar)}</small>` : ''}</td>
-    <td class="num">${Math.abs(l.qty)}</td><td class="num">${money(l.unit_price)}</td>
-    <td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
+    <td class="num">${l.qty_sold}${l.unit ? ' ' + esc(l.unit) : ''}</td><td class="num">${money(l.unit_price)}</td>
+    <td class="num">${money(l.amount)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:190mm;font-family:Tahoma;font-size:12px">
     ${printHead()}
     ${t.seller.tax_id || t.seller.commercial_register ? `<div style="text-align:center;font-size:10px">${t.seller.tax_id ? 'الرقم الضريبي: <span dir="ltr">' + esc(t.seller.tax_id) + '</span>' : ''}${t.seller.tax_id && t.seller.commercial_register ? ' · ' : ''}${t.seller.commercial_register ? 'السجل التجاري: <span dir="ltr">' + esc(t.seller.commercial_register) + '</span>' : ''}</div>` : ''}
@@ -709,8 +710,8 @@ async function openSale(id) {
   modal(`<h3 style="margin-top:0">فاتورة ${esc(s.ref)}</h3>
     <div class="muted small"><span dir="ltr">${esc(s.at)}</span> · ${esc(s.cashier || '')} · ${esc(s.customer || 'بدون عميل')}</div>
     <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الصلاحية</th><th>الكمية</th><th class="num">السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
-      ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${Math.abs(l.qty)}</td>
-        <td class="num">${money(l.unit_price)}</td><td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td>
+      ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${l.qty_sold}${l.unit ? ' ' + esc(l.unit) : ''}</td>
+        <td class="num">${money(l.unit_price)}</td><td class="num">${money(l.amount)}</td>
         <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]},${s.customer_id && s.credit_cents > 0 ? 1 : 0})">مرتجع (${s.returnable[l.id]})</button>` : ''}
           <button class="sm" onclick="doseDlg(${s.id},${l.drug_id},'${esc(l.name_en).replace(/'/g, '')}')">إرشادات</button></td></tr>`).join('')}
     </tbody></table>
@@ -925,7 +926,8 @@ async function buyView() {
 async function addBuyLine(drugId) {
   const d = await run(() => api('drug_get', { id: drugId }));
   if (!d) return;
-  S.buy.lines.push({ drug_id: d.id, name: d.name_en, qty: 1, batch_no: '-', expiry: '', cost: '', sell_price: money(d.price) });
+  S.buy.lines.push({ drug_id: d.id, name: d.name_en, qty: 1, batch_no: '-', expiry: '', cost: '', sell_price: money(d.price),
+    spb: Number(d.strips_per_box) || 1 });
   $('bq').value = ''; $('bres').innerHTML = '';
   renderBuyLines();
 }
@@ -957,10 +959,11 @@ function renderBuyLines() {
   const box = $('blines');
   if (!box) return;
   if (!S.buy.lines.length) { box.innerHTML = '<div class="muted">مفيش أصناف في الفاتورة</div>'; renderBuyTotal(); return; }
-  box.innerHTML = `<table><thead><tr><th>الصنف</th><th>الكمية</th><th>رقم التشغيلة</th><th>الصلاحية (شهر/سنة)</th><th>سعر الشريط/الوحدة</th><th>سعر البيع</th><th></th></tr></thead><tbody>
+  box.innerHTML = `<table><thead><tr><th>الصنف</th><th>الكمية (شريط/وحدة)</th><th>رقم التشغيلة</th><th>الصلاحية (شهر/سنة)</th><th>سعر الشريط/الوحدة</th><th>سعر البيع</th><th></th></tr></thead><tbody>
     ${S.buy.lines.map((l, i) => `<tr>
       <td>${esc(l.name)}</td>
-      <td><input style="width:80px;padding:4px" type="number" min="1" value="${l.qty}" onchange="buyLineField(${i},'qty',this.value)"></td>
+      <td><input style="width:80px;padding:4px" type="number" min="1" value="${l.qty}" onchange="buyLineField(${i},'qty',this.value)">
+        ${l.spb > 1 ? `<div class="small muted">${Number(l.qty) || 0} شريط = ${((Number(l.qty) || 0) / l.spb).toFixed(2)} علبة</div>` : ''}</td>
       <td><input style="width:110px;padding:4px" value="${esc(l.batch_no)}" onchange="buyLineField(${i},'batch_no',this.value)"></td>
       <td><input style="width:110px;padding:4px${expiryPast(l.expiry) ? ';border-color:#b91c1c;background:#fff1f1' : ''}" placeholder="2027-06" value="${esc(l.expiry)}" onchange="buyLineField(${i},'expiry',this.value)">${expiryPast(l.expiry) ? '<div class="small" style="color:#b91c1c">عدّت</div>' : ''}</td>
       <td><input style="width:100px;padding:4px" type="number" step="0.01" value="${esc(l.cost)}" onchange="buyLineField(${i},'cost',this.value)"></td>
