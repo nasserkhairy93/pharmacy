@@ -45,6 +45,7 @@ class ApiController extends Controller
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
         'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
         'min_stock_save' => 'drugs_edit', 'drug_spec_save' => 'drugs_edit',
+        'spec_review' => 'drugs_edit', 'spec_apply' => 'drugs_edit',
         'tax_invoice' => 'sell', 'sale_tax_save' => 'sell',
         'destroy_candidates' => 'adjust', 'destroy_save' => 'adjust', 'destroy_list' => 'adjust', 'destroy_get' => 'adjust',
     ];
@@ -212,6 +213,8 @@ class ApiController extends Controller
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
             case 'alternatives': return $ph->alternatives($id(), $ph->seesCost($u));
             case 'drug_spec_save': return $ph->drugSpecSave($b, $u);
+            case 'spec_review': return $ph->specReview((int) ($b['limit'] ?? 50));
+            case 'spec_apply': return $ph->specApply($b, $u);
             case 'price_history': return ['rows' => $ph->priceHistory($id())];
             case 'reorder': return $ph->reorderSuggest(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null,
                 isset($b['cover']) && $b['cover'] !== '' ? (int) $b['cover'] : null, $ph->seesCost($u));

@@ -1811,7 +1811,7 @@ async function drugsView() {
   $('main').innerHTML = `
     <div class="card">
       <div class="row"><h2 style="margin:0">الأصناف</h2><span class="spacer"></span>
-        ${can('drugs_edit') ? '<button class="b" onclick="deriveDlg()">تعبئة الشكل والحجم</button> <button class="b pri" onclick="drugForm()">+ صنف جديد</button>' : ''}</div>
+        ${can('drugs_edit') ? '<button class="b" onclick="deriveDlg()">تعبئة الشكل والحجم</button> <button class="b" onclick="specReviewDlg()">مراجعة المواصفات</button> <button class="b pri" onclick="drugForm()">+ صنف جديد</button>' : ''}</div>
       <input id="dq" placeholder="بحث بالاسم أو المادة الفعالة أو الباركود" style="margin-top:10px" autocomplete="off">
       <div id="drows" style="margin-top:10px" class="muted">...</div>
     </div>`;
@@ -1919,6 +1919,36 @@ async function altDlg(id) {
     <div class="row" style="margin-top:12px"><button class="b" onclick="closeModal()">إغلاق</button></div>`);
 }
 
+/* The drugs on the shelf whose specs nobody confirmed, with what their name suggests. One screen, one confirm. */
+async function specReviewDlg() {
+  const r = await run(() => api('spec_review', { limit: 60 }));
+  if (!r) return;
+  const rows = r.rows || [];
+  const ready = rows.filter((x) => x.proposal.complete);
+  modal(`<h3 style="margin-top:0">مراجعة مواصفات الأصناف المتداولة</h3>
+    <div class="muted small">البرنامج بيقترح التركيز والشكل وطريقة الاستخدام ونوع الإطلاق من اسم الصنف. راجعهم وأكّدهم،
+      وبعد كده بس الصنف ده يقدر يظهر كمطابق لغيره في شاشة البدائل.</div>
+    <div class="row" style="margin-top:8px"><span class="chip">على الرف من غير مواصفات: ${r.total}</span>
+      <span class="chip ok">المقترح كامل: ${r.ready}</span><span class="chip warn">ناقص: ${rows.length - ready.length}</span></div>
+    ${rows.length ? `<table style="margin-top:10px"><thead><tr><th>الصنف</th><th class="num">المتاح</th><th>المقترح من الاسم</th><th></th></tr></thead><tbody>
+      ${rows.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+        <td class="num">${x.qty}</td>
+        <td class="small">${x.proposal.complete
+          ? `${esc(x.proposal.strength)} · ${esc(formAr(x.proposal.form))} · ${esc(ROUTE_AR[x.proposal.route] || x.proposal.route)} · ${esc(RELEASE_AR[x.proposal.release_type] || x.proposal.release_type)}`
+          : '<span class="chip warn">الاسم مش واضح، سجّله يدوي</span>'}</td>
+        <td>${x.proposal.complete ? `<button class="sm" onclick="drugSpecDlg(${x.id})">تعديل</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted" style="margin-top:10px">كل الأصناف اللي على الرف مواصفاتها مؤكدة.</div>'}
+    <div class="row" style="margin-top:12px">
+      ${ready.length ? `<button class="b pri" id="spAll">أكّد ${ready.length} مقترح</button>` : ''}
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+  if ($('spAll')) $('spAll').onclick = () => run(async () => {
+    const res = await api('spec_apply', { ids: ready.map((x) => x.id) });
+    closeModal();
+    toast(`اتأكد ${res.confirmed} صنف` + (res.skipped ? ` · ${res.skipped} محتاج مراجعة يدوية` : ''), 'ok');
+    drugsView();
+  });
+}
+
 /* Record and confirm the four specs. A match can only qualify after a person confirms all four. */
 async function drugSpecDlg(id) {
   const d = await run(() => api('drug_get', { id }));
@@ -1926,11 +1956,11 @@ async function drugSpecDlg(id) {
   const opts = (map, cur) => Object.entries(map).map(([k, v]) => `<option value="${k}"${k === (cur || '') ? ' selected' : ''}>${v}</option>`).join('');
   modal(`<h3 style="margin-top:0">مواصفات الصنف</h3>
     <div class="muted small">التركيز والشكل وطريقة الاستخدام ونوع الإطلاق لازم يكونوا مسجّلين ومؤكدين عشان الصنف يتعرض كمطابق لغيره.</div>
-    <label>التركيز</label><input id="spS" value="${esc(d.strength || '')}" placeholder="مثال: 500mg">
-    <label>الشكل الدوائي</label><input id="spF" list="spForms" value="${esc(d.form || '')}" placeholder="tablet / syrup">
+    <label>التركيز</label><input id="spS" value="${esc(d.strength || (d.spec_proposal && d.spec_proposal.strength) || '')}" placeholder="مثال: 500mg">
+    <label>الشكل الدوائي</label><input id="spF" list="spForms" value="${esc(d.form || (d.spec_proposal && d.spec_proposal.form) || '')}" placeholder="tab / syrup">
     <datalist id="spForms">${Object.keys(FORM_AR).map((k) => `<option value="${k}">${FORM_AR[k]}</option>`).join('')}</datalist>
-    <div class="inline"><div><label>طريقة الاستخدام</label><select id="spR"><option value="">—</option>${opts(ROUTE_AR, d.route)}</select></div>
-      <div><label>نوع الإطلاق</label><select id="spL"><option value="">—</option>${opts(RELEASE_AR, d.release_type)}</select></div></div>
+    <div class="inline"><div><label>طريقة الاستخدام</label><select id="spR"><option value="">—</option>${opts(ROUTE_AR, d.route || (d.spec_proposal && d.spec_proposal.route))}</select></div>
+      <div><label>نوع الإطلاق</label><select id="spL"><option value="">—</option>${opts(RELEASE_AR, d.release_type || (d.spec_proposal && d.spec_proposal.release_type))}</select></div></div>
     <label style="margin-top:10px"><input type="checkbox" id="spV" ${d.spec_verified ? 'checked' : ''} style="width:auto"> الصيدلي راجع المواصفات دي ويؤكدها</label>
     <div class="row" style="margin-top:12px"><button class="b pri" id="spGo">حفظ</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
   $('spGo').onclick = () => run(async () => {

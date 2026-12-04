@@ -439,8 +439,92 @@ class Pharmacy
     {
         $r = DB::selectOne('SELECT * FROM drugs WHERE id=?', [$id]);
         if (!$r) throw new PharmacyException('Drug not found', 404);
+        $out = $this->drugOut($r);
+        $out['spec_proposal'] = $this->specProposal($out);
 
-        return $this->drugOut($r);
+        return $out;
+    }
+
+    /**
+     * What the item name suggests for the four specs. A starting point for the pharmacist to confirm,
+     * never a fact: nothing here qualifies a match until a person saves it.
+     */
+    public function specProposal(array $drug): array
+    {
+        $name = (string) ($drug['name_en'] ?? '');
+        $parsed = DrugName::parse($name);
+        $form = trim((string) ($drug['form'] ?? '') ?: (string) ($parsed['dosage_form'] ?? ''));
+        $strength = trim((string) ($drug['strength'] ?? '') ?: (string) ($parsed['strength'] ?? ''));
+        $route = self::routeForForm($form);
+        $release = self::releaseFromName($name);
+
+        return ['strength' => $strength, 'form' => $form, 'route' => $route, 'release_type' => $release,
+            'complete' => $strength !== '' && $form !== '' && $route !== '' && $release !== ''];
+    }
+
+    /** The route a form settles, and nothing where the form does not settle it. */
+    private static function routeForForm(string $form): string
+    {
+        $map = ['tab' => 'oral', 'cap' => 'oral', 'syrup' => 'oral', 'susp' => 'oral', 'sachet' => 'oral',
+            'powder' => 'oral', 'sol' => 'oral', 'granules' => 'oral',
+            'cream' => 'topical', 'oint' => 'topical', 'gel' => 'topical', 'lotion' => 'topical',
+            'shampoo' => 'topical', 'soap' => 'topical',
+            'inj' => 'injection', 'amp' => 'injection', 'vial' => 'injection',
+            'supp' => 'rectal', 'inhaler' => 'inhaled'];
+
+        return $map[mb_strtolower(trim($form))] ?? '';
+    }
+
+    /** A slow-release name is a different medicine from the plain one, so it is read from the name. */
+    private static function releaseFromName(string $name): string
+    {
+        $n = mb_strtoupper($name);
+        if (preg_match('/\b(SR|XR|CR|ER|MR|RETARD|SUSTAINED|EXTENDED)\b/', $n)) return 'extended';
+        if (preg_match('/\b(EC|ENTERIC|DELAYED)\b/', $n)) return 'delayed';
+
+        return 'immediate';
+    }
+
+    /** The drugs actually on the shelf whose specs nobody confirmed, with what their name suggests. */
+    public function specReview(int $limit = 50): array
+    {
+        $limit = max(1, min($limit, 200));
+        $where = "d.active=1 AND d.spec_verified_at IS NULL
+                  AND EXISTS (SELECT 1 FROM batches b WHERE b.drug_id=d.id AND b.qty_on_hand>0)";
+        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.strength, d.dosage_form,
+                COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
+            FROM drugs d WHERE " . $where . " ORDER BY qty DESC, d.name_en LIMIT " . $limit);
+        $out = [];
+        foreach ($rows as $r) {
+            $out[] = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar, 'qty' => (int) $r->qty,
+                'proposal' => $this->specProposal(['name_en' => $r->name_en, 'form' => $r->dosage_form,
+                    'strength' => $r->strength])];
+        }
+        $total = (int) DB::selectOne('SELECT COUNT(*) c FROM drugs d WHERE ' . $where)->c;
+
+        return ['rows' => $out, 'total' => $total, 'shown' => count($out),
+            'ready' => count(array_filter($out, fn ($x) => $x['proposal']['complete']))];
+    }
+
+    /** Confirm the proposals the pharmacist approved. An incomplete proposal is never confirmed. */
+    public function specApply(array $b, array $me): array
+    {
+        $ids = array_values(array_filter(array_map('intval', (array) ($b['ids'] ?? []))));
+        if (!$ids) $ids = array_column($this->specReview(200)['rows'], 'id');
+        $done = 0;
+        $skipped = 0;
+        foreach ($ids as $id) {
+            $r = DB::selectOne('SELECT id, name_en, strength, dosage_form FROM drugs WHERE id=?', [$id]);
+            if (!$r) { $skipped++; continue; }
+            $p = $this->specProposal(['name_en' => $r->name_en, 'form' => $r->dosage_form, 'strength' => $r->strength]);
+            if (!$p['complete']) { $skipped++; continue; }
+            DB::update('UPDATE drugs SET strength=?, dosage_form=?, route=?, release_type=?, spec_verified_at=?, spec_verified_by=? WHERE id=?',
+                [$p['strength'], $p['form'], $p['route'], $p['release_type'], self::now(), (int) $me['id'], (int) $r->id]);
+            $done++;
+        }
+        $this->audit((int) $me['id'], 'spec_apply', $done . ' confirmed from the name, ' . $skipped . ' skipped');
+
+        return ['confirmed' => $done, 'skipped' => $skipped];
     }
 
     /** Keep the price in the history, so "why is this 30 pounds now?" has an answer. */
