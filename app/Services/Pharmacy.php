@@ -769,7 +769,8 @@ class Pharmacy
             'customer_id' => $s->customer_id === null ? null : (int) $s->customer_id,
             'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
             'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
-            'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned];
+            'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
+            'prescriptions' => $this->prescriptionGet((int) $s->id)['rows']];
     }
 
     /** Park the invoice in front of you so the next customer can be served. */
@@ -1468,6 +1469,66 @@ class Pharmacy
             [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId]);
 
         return (int) DB::getPdo()->lastInsertId();
+    }
+
+    // ---------------------------------------------------------- prescriptions
+
+    /** Keep the photo of the prescription with the invoice, on this machine only. */
+    public function prescriptionSave(int $saleId, $file, array $me): array
+    {
+        $sale = DB::selectOne('SELECT id, ref FROM sales WHERE id=?', [$saleId]);
+        if (!$sale) throw new PharmacyException('الفاتورة مش موجودة', 404);
+        if (!$file || !$file->isValid()) throw new PharmacyException('اختار صورة الروشتة الأول', 422);
+        $mime = (string) $file->getMimeType();
+        $ext = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/heic' => 'heic'][$mime] ?? null;
+        if ($ext === null) throw new PharmacyException('الملف لازم يكون صورة (JPG أو PNG أو WEBP)', 422);
+        if ((int) $file->getSize() > 8 * 1024 * 1024) throw new PharmacyException('الصورة أكبر من 8 ميجا', 422);
+
+        $root = (string) config('pharmacy.rx_dir');
+        $sub = date('Y/m');
+        $name = $saleId . '-' . bin2hex(random_bytes(4)) . '.' . $ext;
+        $dir = $root . '/' . $sub;
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new PharmacyException('مش قادر أكتب في مجلد الروشتات: ' . $dir, 500);
+        }
+        $file->move($dir, $name);
+        $rel = $sub . '/' . $name;
+        DB::insert('INSERT INTO prescriptions(sale_id,path,mime,bytes,user_id,at) VALUES(?,?,?,?,?,?)',
+            [$saleId, $rel, $mime, (int) @filesize($dir . '/' . $name), (int) $me['id'], self::now()]);
+        $this->audit((int) $me['id'], 'prescription', $sale->ref . ' ' . $rel);
+
+        return $this->prescriptionGet($saleId);
+    }
+
+    /** The photos on one invoice, newest first. */
+    public function prescriptionGet(int $saleId): array
+    {
+        return ['rows' => array_map(fn ($r) => ['id' => (int) $r->id, 'url' => '/api/prescription/' . $r->id,
+            'at' => $r->at, 'by' => $r->full_name, 'bytes' => (int) $r->bytes],
+            DB::select('SELECT p.*, u.full_name FROM prescriptions p LEFT JOIN ph_users u ON u.id=p.user_id
+                        WHERE p.sale_id=? ORDER BY p.id DESC', [$saleId]))];
+    }
+
+    /** One photo row, with where the file actually is. */
+    public function prescriptionRow(int $id): ?array
+    {
+        $r = DB::selectOne('SELECT * FROM prescriptions WHERE id=?', [$id]);
+        if (!$r) return null;
+        $path = (string) config('pharmacy.rx_dir') . '/' . $r->path;
+
+        return ['id' => (int) $r->id, 'sale_id' => (int) $r->sale_id, 'mime' => (string) $r->mime,
+            'path' => $path, 'exists' => is_file($path)];
+    }
+
+    public function prescriptionDelete(int $id, array $me): array
+    {
+        $row = $this->prescriptionRow($id);
+        if (!$row) throw new PharmacyException('الصورة مش موجودة', 404);
+        DB::delete('DELETE FROM prescriptions WHERE id=?', [$id]);
+        if ($row['exists']) @unlink($row['path']);
+        $this->audit((int) $me['id'], 'prescription_delete', '#' . $id);
+
+        return ['deleted' => true];
     }
 
     // -------------------------------------------------------------- returns

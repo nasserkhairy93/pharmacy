@@ -620,8 +620,62 @@ async function openSale(id) {
         <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]},${s.customer_id && s.credit_cents > 0 ? 1 : 0})">مرتجع (${s.returnable[l.id]})</button>` : ''}</td></tr>`).join('')}
     </tbody></table>
     <div class="row" style="margin-top:10px"><span class="spacer"></span><b>الصافي: ${money(s.net)}</b></div>
+    <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <div class="row"><b class="small">صورة الروشتة</b><span class="spacer"></span>
+        <button class="b" id="rxUp">📷 ضيف صورة</button>
+        <input type="file" id="rxFile" accept="image/*" capture="environment" style="display:none"></div>
+      <div id="rxShot" style="margin-top:8px">${(s.prescriptions || []).length ? '' : '<div class="muted small">مفيش صورة على الفاتورة دي. تقدر تصور الروشتة بالموبايل أو تختار صورة من الجهاز.</div>'}</div>
+    </div>
     <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
   $('mbox').classList.add('wide');
+  const shots = s.prescriptions || [];
+  if (shots.length) {
+    $('rxShot').innerHTML = shots.map((x) => `<div style="display:inline-block;margin:4px 8px 4px 0;text-align:center;vertical-align:top">
+      <img src="${esc(x.url)}" alt="روشتة" style="max-height:190px;max-width:230px;border:1px solid var(--line);border-radius:6px;cursor:pointer" onclick="printRx('${esc(x.url)}')">
+      <div class="small muted">${esc((x.at || '').slice(0, 16))} · ${esc(x.by || '')}</div>
+      <button class="sm" onclick="printRx('${esc(x.url)}')">طباعة</button>
+      <button class="sm" onclick="deleteRx(${x.id},${s.id})">حذف</button></div>`).join('');
+  }
+  $('rxUp').onclick = () => $('rxFile').click();
+  $('rxFile').onchange = () => run(async () => {
+    const f = $('rxFile').files[0];
+    if (!f) return;
+    await uploadRx(s.id, f);
+    toast('اتحفظت صورة الروشتة', 'ok');
+    openSale(s.id);
+  });
+}
+
+/* The prescription photo goes up as a file, not as JSON. */
+async function uploadRx(saleId, file) {
+  const fd = new FormData();
+  fd.append('sale_id', String(saleId));
+  fd.append('photo', file);
+  const r = await fetch('/api/prescription', { method: 'POST', headers: { 'X-CSRF-TOKEN': CSRF }, body: fd });
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(j.error || 'فشل رفع الصورة');
+  return j;
+}
+
+async function deleteRx(id, saleId) {
+  if (!confirm('تحذف صورة الروشتة من الفاتورة؟')) return;
+  await run(async () => {
+    await api('prescription_delete', { id });
+    toast('اتحذفت', 'ok');
+    openSale(saleId);
+  });
+}
+
+/* The prescription on paper, one page, as big as it fits. */
+function printRx(url) {
+  $('print').innerHTML = `<div style="width:190mm;font-family:Tahoma">
+    <div style="text-align:center;font-weight:700;font-size:14px">${esc((S.settings || {}).pharmacy_name || 'الصيدلية')} · صورة الروشتة</div>
+    <img src="${esc(url)}" alt="روشتة" style="max-width:100%;display:block;margin:4mm auto"></div>`;
+  const img = $('print').querySelector('img');
+  const go = () => doPrint(0);
+  if (!img || img.complete) setTimeout(go, 80);
+  else img.onload = () => setTimeout(go, 80);
 }
 
 function returnLine(moveId, max, onAccount) {

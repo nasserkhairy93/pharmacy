@@ -42,7 +42,7 @@ class ApiController extends Controller
         'supplier_save' => 'suppliers_edit', 'supplier_pay' => 'suppliers_edit', 'supplier_statement' => 'purchase',
         'report_owed' => 'reports',
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
-        'interaction_check' => 'sell',
+        'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -160,6 +160,31 @@ class ApiController extends Controller
         }
     }
 
+    /** A photo of the prescription, uploaded with the invoice it belongs to. */
+    public function prescriptionUpload(Request $r, Pharmacy $ph): JsonResponse
+    {
+        $u = $this->user($r);
+        if (!$u) return $this->fail('Not logged in', 401);
+        if (!$ph->can($u, 'sell')) return $this->fail('Not allowed: your role lacks permission for this', 403);
+
+        try {
+            return response()->json($ph->prescriptionSave((int) $r->input('sale_id'), $r->file('photo'), $u));
+        } catch (PharmacyException $e) {
+            return $this->fail($e->getMessage(), $e->status);
+        }
+    }
+
+    /** Hand the photo back to a signed-in user. Nothing is public. */
+    public function prescriptionFile(Request $r, Pharmacy $ph, int $id)
+    {
+        $u = $this->user($r);
+        if (!$u) return $this->fail('Not logged in', 401);
+        $row = $ph->prescriptionRow($id);
+        if (!$row || !$row['exists']) return $this->fail('الصورة مش موجودة', 404);
+
+        return response()->file($row['path'], ['Content-Type' => $row['mime'], 'Cache-Control' => 'private, max-age=600']);
+    }
+
     /** Take a backup from the settings screen and log who asked for it. */
     private function backupNow(array $u): array
     {
@@ -234,6 +259,8 @@ class ApiController extends Controller
             case 'recent_items': return ['rows' => $ph->recentItems((int) ($b['limit'] ?? 12))];
 
             case 'interaction_check': return app(Interactions::class)->checkIds($b['drug_ids'] ?? [], (string) ($b['allergies'] ?? ''), !empty($b['pregnant']));
+            case 'prescription_get': return $ph->prescriptionGet((int) ($b['sale_id'] ?? 0));
+            case 'prescription_delete': return $ph->prescriptionDelete((int) ($b['id'] ?? 0), $u);
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
             case 'shift_close': return $ph->shiftClose($u, $b);
 

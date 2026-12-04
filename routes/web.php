@@ -12,5 +12,8 @@ Route::prefix('api')->group(function () {
     Route::post('logout', [ApiController::class, 'logout']);
     Route::get('me', [ApiController::class, 'me']);
     Route::get('import-report', [ApiController::class, 'importReport']);
+    // the prescription photo travels as a file, so it has its own two routes
+    Route::post('prescription', [ApiController::class, 'prescriptionUpload']);
+    Route::get('prescription/{id}', [ApiController::class, 'prescriptionFile'])->whereNumber('id');
     Route::post('{action}', [ApiController::class, 'act']);
 });
