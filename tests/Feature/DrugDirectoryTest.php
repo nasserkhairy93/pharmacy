@@ -8,6 +8,13 @@ namespace Tests\Feature;
  */
 class DrugDirectoryTest extends PharmacyBase
 {
+    /** Record and confirm the specs a match needs, the way a pharmacist does from the drug screen. */
+    private function spec(int $id, string $strength, string $form, string $route, string $release): void
+    {
+        $this->api('drug_spec_save', ['id' => $id, 'strength' => $strength, 'form' => $form,
+            'route' => $route, 'release_type' => $release, 'verified' => 1]);
+    }
+
     public function test_alternatives_are_the_other_products_with_the_same_ingredient(): void
     {
         $this->admin();
@@ -15,6 +22,9 @@ class DrugDirectoryTest extends PharmacyBase
         $b = $this->drug('ADOL 20 TAB', 800, ['active_ingredient' => 'paracetamol 500MG ']);
         $c = $this->drug('CONGESTAL 20 TAB', 1500, ['active_ingredient' => 'Paracetamol 500mg + Pseudoephedrine']);
         $this->drug('AUGMENTIN 20 TAB', 2000, ['active_ingredient' => 'Amoxicillin']);
+        $this->spec($a, '500mg', 'tab', 'oral', 'immediate');
+        $this->spec($b, '500MG', 'tab', 'oral', 'immediate');
+        $this->spec($c, '500mg', 'tab', 'oral', 'immediate');
         $this->buy($b, 7, '2027-01', '4.00');
 
         $rows = $this->api('alternatives', ['id' => $a])['rows'];
@@ -41,7 +51,9 @@ class DrugDirectoryTest extends PharmacyBase
     {
         $this->admin();
         $a = $this->drug('PANADOL 20 TAB', 1000, ['active_ingredient' => 'Paracetamol 500mg']);
-        $this->drug('ADOL 20 TAB', 800, ['active_ingredient' => 'Paracetamol 500mg']);
+        $b = $this->drug('ADOL 20 TAB', 800, ['active_ingredient' => 'Paracetamol 500mg']);
+        $this->spec($a, '500mg', 'tab', 'oral', 'immediate');
+        $this->spec($b, '500mg', 'tab', 'oral', 'immediate');
 
         $this->cashier();
         $rows = $this->api('alternatives', ['id' => $a])['rows'];

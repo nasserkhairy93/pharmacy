@@ -44,7 +44,7 @@ class ApiController extends Controller
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
         'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
-        'min_stock_save' => 'drugs_edit',
+        'min_stock_save' => 'drugs_edit', 'drug_spec_save' => 'drugs_edit',
         'tax_invoice' => 'sell', 'sale_tax_save' => 'sell',
         'destroy_candidates' => 'adjust', 'destroy_save' => 'adjust', 'destroy_list' => 'adjust', 'destroy_get' => 'adjust',
     ];
@@ -210,7 +210,8 @@ class ApiController extends Controller
             case 'drugs': return ['rows' => $ph->search((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 30), (int) ($b['offset'] ?? 0))];
             case 'drug_get': return $ph->drug($id());
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
-            case 'alternatives': return ['rows' => $ph->alternatives($id(), $ph->seesCost($u))];
+            case 'alternatives': return $ph->alternatives($id(), $ph->seesCost($u));
+            case 'drug_spec_save': return $ph->drugSpecSave($b, $u);
             case 'price_history': return ['rows' => $ph->priceHistory($id())];
             case 'reorder': return $ph->reorderSuggest(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null,
                 isset($b['cover']) && $b['cover'] !== '' ? (int) $b['cover'] : null, $ph->seesCost($u));

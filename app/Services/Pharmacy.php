@@ -429,6 +429,9 @@ class Pharmacy
             'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
             'form' => $r->dosage_form ?? null, 'pack_size' => $r->pack_size === null ? null : (int) $r->pack_size,
             'pack_unit' => $r->pack_unit ?? null, 'strength' => $r->strength ?? null,
+            'route' => $r->route ?? null, 'release_type' => $r->release_type ?? null,
+            'spec_verified' => ($r->spec_verified_at ?? null) !== null,
+            'spec_verified_at' => $r->spec_verified_at ?? null,
             'active' => (int) $r->active];
     }
 
@@ -457,27 +460,101 @@ class Pharmacy
                 LEFT JOIN ph_users u ON u.id=p.user_id WHERE p.drug_id=? ORDER BY p.id DESC LIMIT 30', [$drugId]));
     }
 
+    /** One spelling for a spec value, so "500 MG" and "500mg" are the same thing. */
+    private static function specKey(?string $v): string
+    {
+        return (string) preg_replace('/\s+/u', '', mb_strtolower(trim((string) $v)));
+    }
+
     /**
-     * The other products with the same active ingredient, cheapest first, with what is on hand.
-     * This is the "what can I give instead" list a pharmacist actually uses.
+     * Catalogue matches for the pharmacist to review, never a substitution.
+     *
+     * A product only qualifies when its active ingredient, strength, dosage form, route and release
+     * type are all recorded and identical to this one, on both sides, and a person confirmed them.
+     * Anything else stays in a separate list marked as not a replacement: same ingredient alone is
+     * not the same medicine.
      */
     public function alternatives(int $drugId, bool $withCost = true): array
     {
         $drug = $this->drug($drugId);
         $ingredient = trim((string) ($drug['active_ingredient'] ?? ''));
-        if ($ingredient === '') return [];
+        $spec = ['strength' => (string) ($drug['strength'] ?? ''), 'form' => (string) ($drug['form'] ?? ''),
+            'route' => (string) ($drug['route'] ?? ''), 'release' => (string) ($drug['release_type'] ?? '')];
+        $missing = array_keys(array_filter($spec, fn ($v) => trim($v) === ''));
+        $sourceVerified = (bool) ($drug['spec_verified'] ?? false);
+
+        $out = ['rows' => [], 'others' => [], 'label' => 'مطابقات من الكتالوج لمراجعة الصيدلي',
+            'source' => ['id' => (int) $drug['id'], 'name_en' => $drug['name_en'], 'strength' => $spec['strength'],
+                'form' => $spec['form'], 'route' => $spec['route'], 'release_type' => $spec['release'],
+                'verified' => $sourceVerified],
+            'missing' => $missing, 'basis' => 'same_ingredient_same_specs'];
+        if ($ingredient === '') {
+            $out['basis'] = 'no_ingredient';
+
+            return $out;
+        }
+        if ($missing !== [] || !$sourceVerified) {
+            $out['basis'] = 'source_not_verified';
+        }
+
         $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.manufacturer, d.price_cents, d.strips_per_box,
+                                   d.strength, d.dosage_form, d.route, d.release_type, d.spec_verified_at,
                                    COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
                             FROM drugs d
                             WHERE d.id<>? AND d.active=1 AND d.active_ingredient<>''
                               AND LOWER(TRIM(d.active_ingredient))=LOWER(TRIM(?))
-                            ORDER BY d.price_cents, d.name_en LIMIT 50", [$drugId, $ingredient]);
-        $out = array_map(fn ($r) => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
-            'manufacturer' => $r->manufacturer, 'price' => (int) $r->price_cents, 'qty' => (int) $r->qty,
-            'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
-            'in_stock' => (int) $r->qty > 0], $rows);
+                            ORDER BY d.price_cents, d.name_en LIMIT 100", [$drugId, $ingredient]);
 
-        return $withCost ? $out : array_map([self::class, 'withoutCost'], $out);
+        $differs = ['strength' => 'التركيز', 'form' => 'الشكل', 'route' => 'طريقة الاستخدام', 'release' => 'نوع الإطلاق'];
+        foreach ($rows as $r) {
+            $row = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+                'manufacturer' => $r->manufacturer, 'price' => (int) $r->price_cents, 'qty' => (int) $r->qty,
+                'strips_per_box' => $r->strips_per_box === null ? null : (int) $r->strips_per_box,
+                'strength' => (string) $r->strength, 'form' => (string) $r->dosage_form,
+                'route' => (string) $r->route, 'release_type' => (string) $r->release_type,
+                'verified' => $r->spec_verified_at !== null, 'in_stock' => (int) $r->qty > 0];
+            if (!$withCost) $row = self::withoutCost($row);
+
+            $why = [];
+            $cand = ['strength' => (string) $r->strength, 'form' => (string) $r->dosage_form,
+                'route' => (string) $r->route, 'release' => (string) $r->release_type];
+            foreach ($cand as $k => $v) {
+                if (trim($v) === '') { $why[] = $differs[$k] . ' مش مسجل'; continue; }
+                if (trim($spec[$k]) !== '' && self::specKey($v) !== self::specKey($spec[$k])) $why[] = $differs[$k] . ' مختلف';
+            }
+            if ($r->spec_verified_at === null) $why[] = 'المواصفات مش مؤكدة';
+            if ($why === [] && $sourceVerified && $missing === []) {
+                $out['rows'][] = $row;
+            } else {
+                $row['differs'] = $why;
+                $out['others'][] = $row;
+            }
+        }
+        if ($out['basis'] === 'same_ingredient_same_specs' && $out['rows'] === []) $out['basis'] = 'no_same_specs';
+
+        return $out;
+    }
+
+    /** The pharmacist records the spec and confirms it, which is what lets a match qualify later. */
+    public function drugSpecSave(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $d = DB::selectOne('SELECT id, name_en FROM drugs WHERE id=?', [$id]);
+        if (!$d) throw new PharmacyException('الصنف مش موجود', 404);
+        $strength = mb_substr(trim((string) ($b['strength'] ?? '')), 0, 32);
+        $form = mb_substr(trim((string) ($b['form'] ?? '')), 0, 16);
+        $route = mb_substr(trim((string) ($b['route'] ?? '')), 0, 16);
+        $release = mb_substr(trim((string) ($b['release_type'] ?? '')), 0, 16);
+        $complete = $strength !== '' && $form !== '' && $route !== '' && $release !== '';
+        $verified = !empty($b['verified']) && $complete;
+        DB::update('UPDATE drugs SET strength=?, dosage_form=?, route=?, release_type=?, spec_verified_at=?, spec_verified_by=? WHERE id=?',
+            [$strength ?: null, $form ?: null, $route ?: null, $release ?: null,
+                $verified ? self::now() : null, $verified ? (int) $me['id'] : null, $id]);
+        $this->audit((int) $me['id'], 'drug_spec', $id . ' ' . $strength . ' ' . $form . ' ' . $route . ' ' . $release
+            . ($verified ? ' verified' : ' not verified'));
+
+        return ['id' => $id, 'strength' => $strength, 'form' => $form, 'route' => $route,
+            'release_type' => $release, 'verified' => $verified, 'complete' => $complete];
     }
 
     public function drugByBarcode(string $code): array

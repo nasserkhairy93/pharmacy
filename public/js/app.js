@@ -1836,21 +1836,76 @@ async function deriveDlg() {
   };
 }
 
+const SPEC_AR = { strength: 'التركيز', form: 'الشكل الدوائي', route: 'طريقة الاستخدام', release: 'نوع الإطلاق' };
+const ROUTE_AR = { oral: 'فموي', topical: 'موضعي', inhaled: 'استنشاق', injection: 'حقن', eye: 'قطرة عين',
+  ear: 'قطرة ودن', nasal: 'أنف', rectal: 'شرجي', vaginal: 'مهبلي' };
+const RELEASE_AR = { immediate: 'فوري', extended: 'ممتد', delayed: 'مؤجل', modified: 'معدّل' };
+
+/* Catalogue matches, for the pharmacist to review. Never a substitution: same ingredient alone is not the same medicine. */
 async function altDlg(id) {
   const [alts, hist] = await Promise.all([run(() => api('alternatives', { id })), run(() => api('price_history', { id }))]);
   if (!alts || !hist) return;
-  modal(`<h3 style="margin-top:0">البدائل</h3>
-    <div class="muted small">نفس المادة الفعالة، الأرخص الأول.</div>
-    ${alts.rows.length ? `<table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الشركة</th><th class="num">السعر</th><th class="num">المتاح</th></tr></thead><tbody>
-      ${alts.rows.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
-        <td class="small">${esc(x.manufacturer || '—')}</td><td class="num">${money(x.price)}</td>
-        <td class="num">${x.qty}${x.in_stock ? '' : ' <span class="chip warn">مش موجود</span>'}</td></tr>`).join('')}
-    </tbody></table>` : '<div class="muted" style="margin-top:8px">مفيش بدائل مسجلة (الصنف من غير مادة فعالة، أو مفيش غيره بنفس المادة).</div>'}
-    <h3 style="margin-top:16px">تاريخ السعر</h3>
+  const s = alts.source || {};
+  const others = alts.others || [];
+  const specLine = [s.strength || '—', formAr(s.form) || '—', ROUTE_AR[s.route] || s.route || '—',
+    RELEASE_AR[s.release_type] || s.release_type || '—'].join(' · ');
+  const why = (alts.missing || []).map((k) => SPEC_AR[k] || k).join('، ');
+  const empty = alts.basis === 'no_ingredient' ? 'الصنف ده مش مسجّل له مادة فعالة، فمفيش مطابقة ممكنة.'
+    : alts.basis === 'source_not_verified' ? 'مواصفات الصنف نفسه مش مسجّلة ومؤكدة، فمفيش صنف يتعرض كمطابق.'
+    : 'مفيش صنف في الكتالوج بنفس المادة الفعالة والمواصفات.';
+  modal(`<h3 style="margin-top:0">مطابقات من الكتالوج لمراجعة الصيدلي</h3>
+    <div class="small"><span class="chip warn">مش بدائل جاهزة للصرف</span></div>
+    <div class="muted small" style="margin-top:6px">أصناف من الكتالوج بنفس المادة الفعالة. مفيش استبدال بضغطة ومفيش إضافة للفاتورة من هنا:
+      الصيدلي هو اللي يراجع ويقرر، ونفس المادة الفعالة لوحدها مش معناها إن الدوا واحد.</div>
+    <div class="card" style="margin-top:10px;padding:8px">
+      <div class="small"><b>${esc(s.name_en || '')}</b> — ${esc(specLine)}</div>
+      <div class="small" style="margin-top:4px">${s.verified ? '<span class="chip ok">المواصفات مؤكدة من الصيدلي</span>'
+        : `<span class="chip warn">المواصفات مش مؤكدة</span> <span class="muted">${why ? 'ناقص: ' + esc(why) : 'محتاجة تأكيد من الصيدلي'}</span>`}</div>
+      ${can('drugs_edit') ? `<button class="sm" style="margin-top:6px" onclick="drugSpecDlg(${id})">تسجيل وتأكيد المواصفات</button>` : ''}
+    </div>
+    <h4 style="margin:14px 0 0">بنفس المواصفات (${alts.rows.length})</h4>
+    <div class="muted small">مطابقة في المادة الفعالة والتركيز والشكل وطريقة الاستخدام ونوع الإطلاق. لسه للمراجعة، مش صرف تلقائي.</div>
+    ${alts.rows.length ? `<table style="margin-top:8px"><thead><tr><th>الصنف</th><th>التركيز</th><th>الشكل</th><th>طريقة الاستخدام</th><th>الإطلاق</th><th class="num">السعر</th><th class="num">المتاح</th></tr></thead><tbody>
+      ${alts.rows.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')} ${esc(x.manufacturer || '')}</small></td>
+        <td class="small">${esc(x.strength || '—')}</td><td class="small">${esc(formAr(x.form) || '—')}</td>
+        <td class="small">${esc(ROUTE_AR[x.route] || x.route || '—')}</td><td class="small">${esc(RELEASE_AR[x.release_type] || x.release_type || '—')}</td>
+        <td class="num">${money(x.price)}</td><td class="num">${x.qty}${x.in_stock ? '' : ' <span class="chip warn">مش موجود</span>'}</td></tr>`).join('')}
+    </tbody></table>` : `<div class="muted" style="margin-top:8px">${empty}</div>`}
+    ${others.length ? `<h4 style="margin:16px 0 0">نفس المادة الفعالة بس مش مطابق (${others.length})</h4>
+      <div class="muted small">دي مش بدائل: التركيز أو الشكل أو طريقة الاستخدام أو نوع الإطلاق مختلف، أو المواصفات مش مسجّلة.</div>
+      <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>المواصفات</th><th>ليه مش مطابق</th><th class="num">السعر</th></tr></thead><tbody>
+      ${others.map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+        <td class="small">${esc([x.strength || '—', formAr(x.form) || '—', ROUTE_AR[x.route] || x.route || '—', RELEASE_AR[x.release_type] || x.release_type || '—'].join(' · '))}</td>
+        <td class="small">${esc((x.differs || []).join('، ') || '—')}</td><td class="num">${money(x.price)}</td></tr>`).join('')}
+      </tbody></table>` : ''}
+    <h4 style="margin:16px 0 0">تاريخ السعر</h4>
     ${hist.rows.length ? `<table><thead><tr><th>السعر</th><th>الوقت</th><th>ملاحظة</th></tr></thead><tbody>
       ${hist.rows.map((x) => `<tr><td class="num">${money(x.price)}</td><td class="small">${esc(x.at)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">مفيش تاريخ سعر.</div>'}
     <div class="row" style="margin-top:12px"><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+}
+
+/* Record and confirm the four specs. A match can only qualify after a person confirms all four. */
+async function drugSpecDlg(id) {
+  const d = await run(() => api('drug_get', { id }));
+  if (!d) return;
+  const opts = (map, cur) => Object.entries(map).map(([k, v]) => `<option value="${k}"${k === (cur || '') ? ' selected' : ''}>${v}</option>`).join('');
+  modal(`<h3 style="margin-top:0">مواصفات الصنف</h3>
+    <div class="muted small">التركيز والشكل وطريقة الاستخدام ونوع الإطلاق لازم يكونوا مسجّلين ومؤكدين عشان الصنف يتعرض كمطابق لغيره.</div>
+    <label>التركيز</label><input id="spS" value="${esc(d.strength || '')}" placeholder="مثال: 500mg">
+    <label>الشكل الدوائي</label><input id="spF" list="spForms" value="${esc(d.form || '')}" placeholder="tablet / syrup">
+    <datalist id="spForms">${Object.keys(FORM_AR).map((k) => `<option value="${k}">${FORM_AR[k]}</option>`).join('')}</datalist>
+    <div class="inline"><div><label>طريقة الاستخدام</label><select id="spR"><option value="">—</option>${opts(ROUTE_AR, d.route)}</select></div>
+      <div><label>نوع الإطلاق</label><select id="spL"><option value="">—</option>${opts(RELEASE_AR, d.release_type)}</select></div></div>
+    <label style="margin-top:10px"><input type="checkbox" id="spV" ${d.spec_verified ? 'checked' : ''} style="width:auto"> الصيدلي راجع المواصفات دي ويؤكدها</label>
+    <div class="row" style="margin-top:12px"><button class="b pri" id="spGo">حفظ</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('spGo').onclick = () => run(async () => {
+    const r = await api('drug_spec_save', { id, strength: $('spS').value, form: $('spF').value,
+      route: $('spR').value, release_type: $('spL').value, verified: $('spV').checked ? 1 : 0 });
+    closeModal();
+    toast(r.verified ? 'المواصفات محفوظة ومؤكدة' : (r.complete ? 'المواصفات محفوظة (مش مؤكدة)' : 'المواصفات محفوظة، ناقص حقول'), r.verified ? 'ok' : 'warn');
+    altDlg(id);
+  });
 }
 
 async function drugForm(id) {
