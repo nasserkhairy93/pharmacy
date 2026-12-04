@@ -559,6 +559,8 @@ function printReturn(r) {
     </tbody></table>
     <hr>
     <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px"><span>قيمة المرتجع</span><span>${money(r.total)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>طريقة الرد</span><span>${r.refund === 'credit' ? 'رصيد على الحساب' : 'نقدي'}</span></div>
+    ${r.refund === 'credit' && r.balance !== null && r.balance !== undefined ? `<div style="display:flex;justify-content:space-between"><span>الباقي عليه بعد المرتجع</span><span>${money(r.balance)}</span></div>` : ''}
     <div style="text-align:center;margin-top:4px">الكمية رجعت للمخزون</div>
     ${printFoot()}
   </div>`;
@@ -573,20 +575,28 @@ async function openSale(id) {
     <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الصلاحية</th><th>الكمية</th><th class="num">السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
       ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${Math.abs(l.qty)}</td>
         <td class="num">${money(l.unit_price)}</td><td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td>
-        <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]})">مرتجع (${s.returnable[l.id]})</button>` : ''}</td></tr>`).join('')}
+        <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]},${s.customer_id && s.credit_cents > 0 ? 1 : 0})">مرتجع (${s.returnable[l.id]})</button>` : ''}</td></tr>`).join('')}
     </tbody></table>
     <div class="row" style="margin-top:10px"><span class="spacer"></span><b>الصافي: ${money(s.net)}</b></div>
     <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
   $('mbox').classList.add('wide');
 }
 
-function returnLine(moveId, max) {
+function returnLine(moveId, max, onAccount) {
   modal(`<h3 style="margin-top:0">مرتجع عميل</h3>
     <div class="muted small">المتاح للإرجاع: ${max}</div>
     <label>الكمية</label><input id="rtq" type="number" min="1" max="${max}" value="${max}">
+    <label>المبلغ يرجع إزاي</label>
+    <select id="rref">
+      <option value="cash" ${onAccount ? '' : 'selected'}>نقدي للعميل</option>
+      <option value="credit" ${onAccount ? 'selected' : ''}>رصيد يقلل اللي عليه${onAccount ? '' : ' (الفاتورة مش آجل)'}</option>
+    </select>
+    <div class="muted small" style="margin-top:6px">${onAccount
+      ? 'الفاتورة دي كانت آجل، فالأصل إن المبلغ يتخصم من حساب العميل.'
+      : 'الفاتورة دي اتدفعت كاش، فالمبلغ بيرجع للعميل نقدي.'}</div>
     <div class="row" style="margin-top:12px"><button class="b pri" id="rGo">تسجيل المرتجع</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
   $('rGo').onclick = () => run(async () => {
-    const r = await api('return_customer', { sale_movement_id: moveId, qty: Number($('rtq').value) });
+    const r = await api('return_customer', { sale_movement_id: moveId, qty: Number($('rtq').value), refund: $('rref').value });
     closeModal(); toast('تم المرتجع ' + r.ref, 'ok'); printReturn(r); renderTab();
   });
 }

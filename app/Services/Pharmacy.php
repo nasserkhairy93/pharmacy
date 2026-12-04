@@ -1474,29 +1474,53 @@ class Pharmacy
         return -((int) $m->qty) - $done;
     }
 
+    /**
+     * A customer brings something back. The unit goes to the batch it was sold from, and the money
+     * goes back either as cash or as a credit against what the customer owes on his account.
+     * $b['refund'] is 'cash', 'credit', or 'auto' (credit when the invoice was on account, else cash).
+     */
     public function customerReturn(array $b, array $me): array
     {
         $moveId = (int) ($b['sale_movement_id'] ?? 0);
         $qty = (int) ($b['qty'] ?? 0);
+        $wanted = (string) ($b['refund'] ?? 'auto');
+        if (!in_array($wanted, ['auto', 'cash', 'credit'], true)) throw new PharmacyException('Unknown refund method', 422);
 
-        return DB::transaction(function () use ($moveId, $qty, $me) {
+        return DB::transaction(function () use ($moveId, $qty, $wanted, $me) {
             $orig = DB::selectOne("SELECT * FROM stock_movements WHERE id=? AND type='sale'", [$moveId]);
             if (!$orig) throw new PharmacyException('Sale line not found', 404);
             $left = $this->returnableQty($moveId);
             if ($qty <= 0 || $qty > $left) throw new PharmacyException('Return quantity is more than what was sold and not yet returned', 422);
+
+            $sale = $orig->sale_id === null ? null : DB::selectOne('SELECT * FROM sales WHERE id=?', [(int) $orig->sale_id]);
+            $customerId = $sale && $sale->customer_id !== null ? (int) $sale->customer_id : null;
+            $amount = $qty * (int) $orig->unit_price_cents;
+            $method = $wanted;
+            if ($method === 'auto') $method = ($customerId && (int) $sale->credit_cents > 0) ? 'credit' : 'cash';
+            if ($method === 'credit' && !$customerId) {
+                throw new PharmacyException('الفاتورة دي مش على حساب عميل، ما ينفعش رد المبلغ رصيد. اختار نقدي.', 422);
+            }
+
             DB::update('UPDATE batches SET qty_on_hand=qty_on_hand+? WHERE id=?', [$qty, (int) $orig->batch_id]);
             $ref = $this->nextRef('R') . ' / ' . $orig->ref;
             $id = $this->move('customer_return', (int) $orig->drug_id, (int) $orig->batch_id, $qty,
-                (int) $orig->unit_price_cents, (int) $orig->unit_cost_cents, $ref, $orig->party, '',
+                (int) $orig->unit_price_cents, (int) $orig->unit_cost_cents, $ref, $orig->party,
+                $method === 'credit' ? 'رد رصيد على الحساب' : 'رد نقدي',
                 null, $orig->sale_id === null ? null : (int) $orig->sale_id, $moveId, (int) $me['id']);
-            $this->audit((int) $me['id'], 'customer_return', $ref . ' x' . $qty);
+            DB::update('UPDATE stock_movements SET refund_method=? WHERE id=?', [$method, $id]);
+            if ($method === 'credit') {
+                $this->ledger($customerId, 'return', -$amount, 0, $ref, $orig->sale_id === null ? null : (int) $orig->sale_id, $me);
+            }
+            $this->audit((int) $me['id'], 'customer_return', $ref . ' x' . $qty . ' ' . $method . ' ' . ($amount / 100));
             $drug = DB::selectOne('SELECT name_en, name_ar FROM drugs WHERE id=?', [(int) $orig->drug_id]);
+            $balance = $customerId ? $this->customer($customerId)['balance'] : null;
 
             return ['id' => $id, 'ref' => $ref, 'qty' => $qty,
                 'name_en' => $drug->name_en ?? '', 'name_ar' => $drug->name_ar ?? '',
-                'unit_price' => (int) $orig->unit_price_cents, 'total' => $qty * (int) $orig->unit_price_cents,
+                'unit_price' => (int) $orig->unit_price_cents, 'total' => $amount,
                 'sale_ref' => (string) $orig->ref, 'customer' => (string) $orig->party, 'at' => self::now(),
-                'by' => (string) ($me['full_name'] ?? $me['username'] ?? '')];
+                'by' => (string) ($me['full_name'] ?? $me['username'] ?? ''),
+                'refund' => $method, 'customer_id' => $customerId, 'balance' => $balance];
         });
     }
 
