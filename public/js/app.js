@@ -1697,7 +1697,7 @@ async function settingsView() {
     <div class="card" style="max-width:720px">
       <h2>استيراد مخزون افتتاحي من Excel</h2>
       <div class="muted small">ضع الملف على جهاز الصيدلية ثم اكتب مساره هنا. المعاينة بتكتب تقرير بالصفوف اللي محتاجة مراجعة من غير ما تستورد حاجة.</div>
-      <label>مسار الملف</label><input id="impf" placeholder="/path/to/stock.xlsx">
+      <label>مسار الملف</label><input id="impf" placeholder="C:\\Users\\اسمك\\Downloads\\stock.xlsx" dir="ltr">
       <div class="row" style="margin-top:12px"><button class="b" id="impPrev">معاينة</button><button class="b pri" id="impGo">استيراد</button></div>
       <div id="impout" style="margin-top:10px"></div>
     </div>`;
