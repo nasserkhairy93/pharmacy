@@ -406,7 +406,7 @@ class Pharmacy
 
     private function searchRows(string $q, int $limit, int $offset, bool $loose): array
     {
-        $sql = 'SELECT * FROM drugs WHERE active=1';
+        $sql = 'SELECT drugs.*, COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=drugs.id),0) qty FROM drugs WHERE active=1';
         $args = [];
         $terms = $q === '' ? [] : explode(' ', $loose ? Arabic::skeleton($q) : Arabic::key($q));
         foreach ($terms as $term) {
@@ -433,6 +433,7 @@ class Pharmacy
             'spec_verified' => ($r->spec_verified_at ?? null) !== null,
             'spec_verified_at' => $r->spec_verified_at ?? null,
             'controlled' => (int) ($r->controlled ?? 0),
+            'qty' => isset($r->qty) ? (int) $r->qty : null,
             'active' => (int) $r->active];
     }
 
@@ -1747,7 +1748,7 @@ class Pharmacy
         }
         $drugs = DB::select("SELECT d.id, d.name_en, d.name_ar, d.barcode, d.min_stock,
                              COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
-                             FROM drugs d WHERE $where ORDER BY d.name_en LIMIT " . $limit, $args);
+                             FROM drugs d WHERE $where ORDER BY (qty = 0), d.name_en LIMIT " . $limit, $args);
         if (!$drugs) return [];
         $ids = implode(',', array_map(fn ($r) => (int) $r->id, $drugs));
         $batches = DB::select("SELECT id, drug_id, batch_no, expiry, qty_on_hand, cost_cents FROM batches

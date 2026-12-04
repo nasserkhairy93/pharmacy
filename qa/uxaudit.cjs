@@ -18,7 +18,7 @@ const CREDS = { admin: ['admin', 'pharm1234'], pharmacist: ['pharma', 'pharma123
   p.on('console', (m) => { if (m.type() === 'error') errs.push('console: ' + m.text().slice(0, 160)); });
   p.on('dialog', (d) => d.accept());
   await p.goto(BASE, { waitUntil: 'networkidle2' });
-  const [u, pw] = CREDS[ROLE];
+  const [u, pw] = process.env.USER_NAME ? [process.env.USER_NAME, process.env.PASS] : CREDS[ROLE];
   await p.type('#loginForm input[name=u]', u);
   await p.type('#loginForm input[name=p]', pw);
   await p.click('#loginForm button');

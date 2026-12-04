@@ -254,6 +254,7 @@ async function sellView() {
         <span class="muted small">${esc(d.name_ar)}</span>
         <span class="spacer"></span>
         ${Number(d.controlled) === 1 ? '<span class="chip bad">رقابة</span> ' : ''}
+        ${d.qty !== null && d.qty !== undefined ? `<span class="chip ${d.qty > 0 ? '' : 'bad'}">متاح ${d.qty}</span> ` : ''}
         <span class="chip">${money(d.price)}</span>
       </div>`).join('') : `<div class="r muted">مفيش نتائج</div>`;
   }, 220);

@@ -177,3 +177,7 @@ td.num, th.num { direction: ltr; text-align: left; font-variant-numeric: tabular
 #reader { border-radius: 10px; overflow: hidden; background: #0b1a17; min-height: 0; }
 #reader video, #reader canvas { width: 100%; display: block; border-radius: 10px; }
 #scmsg { margin-top: 8px; font-size: 14px; }
+
+/* wide tables scroll inside their card instead of pushing the whole page sideways */
+#drows, #strows, #ctrows, #rtop, #rdays { overflow-x: auto; }
+#drows td, #drows th { word-break: break-word; }
