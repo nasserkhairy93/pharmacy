@@ -132,6 +132,9 @@ machine** (only the commands inside them were run here, on Linux):
   generates the key, creates `database\pharmacy.sqlite`, migrates, runs `pharmacy:init` (which
   prints the admin password once).
 - `windows\pharmacy.bat` - opens http://127.0.0.1:8150 and runs `php artisan pharmacy:serve`.
+- `windows\pharmacy-phone.bat` - the same, plus `--phone`: the https address and QR the phone needs
+  for the camera barcode scanner. Windows asks once to allow the app through the firewall; the phone
+  shows a certificate warning once (Advanced then Proceed).
 
 PHP 8.3+ must be installed first (https://windows.php.net/download/, unzip to `C:\php`, add it to
 PATH) with `openssl`, `pdo_sqlite`, `mbstring`, `fileinfo`, `zip` and `curl` enabled in `php.ini`.

@@ -1,5 +1,9 @@
 * text=auto eol=lf
 
+# Windows launchers must be CRLF on disk or cmd.exe mis-reads labels and goto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
 *.blade.php diff=html
 *.css diff=css
 *.html diff=html
