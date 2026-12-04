@@ -15,6 +15,7 @@ abstract class PharmacyBase extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Pharmacy::resetTz();
         $ph = app(Pharmacy::class);
         $ph->createFirstAdmin('admin', 'admin1234');
         $ph->userSave(['username' => 'pharma', 'password' => 'pharma1234', 'role' => 'pharmacist'], ['id' => 1]);

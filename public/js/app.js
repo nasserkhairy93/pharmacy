@@ -614,7 +614,7 @@ async function openSale(id) {
   const s = await run(() => api('sale_get', { id }));
   if (!s) return;
   modal(`<h3 style="margin-top:0">فاتورة ${esc(s.ref)}</h3>
-    <div class="muted small">${esc(s.at)} · ${esc(s.cashier || '')} · ${esc(s.customer || 'بدون عميل')}</div>
+    <div class="muted small"><span dir="ltr">${esc(s.at)}</span> · ${esc(s.cashier || '')} · ${esc(s.customer || 'بدون عميل')}</div>
     <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الصلاحية</th><th>الكمية</th><th class="num">السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
       ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${Math.abs(l.qty)}</td>
         <td class="num">${money(l.unit_price)}</td><td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td>
@@ -1978,6 +1978,11 @@ async function settingsView() {
       <label>العنوان</label><input id="saddr" maxlength="160" value="${esc(s.pharmacy_address)}">
       <label>التليفون</label><input id="sphone" maxlength="40" dir="ltr" value="${esc(s.pharmacy_phone)}">
       <label>نص آخر الفاتورة</label><input id="sfoot" maxlength="200" value="${esc(s.receipt_footer)}">
+      <label>توقيت الصيدلية</label>
+      <select id="stz">${['Africa/Cairo', 'Africa/Alexandria', 'Asia/Riyadh', 'Asia/Dubai', 'Europe/London', 'UTC']
+        .concat([s.timezone]).filter((x, i, a) => a.indexOf(x) === i)
+        .map((z) => `<option ${s.timezone === z ? 'selected' : ''}>${z}</option>`).join('')}</select>
+      <div class="muted small" style="margin-top:6px">الساعة اللي بتظهر على الفاتورة والملصقات، وحدود اليوم وتقفيل الوردية. البيانات محفوظة بتوقيت UTC زي ما هي، والتحويل بيحصل وقت العرض بس.</div>
       <div class="row" style="margin-top:12px"><button class="b pri" id="sIdGo">حفظ البيانات</button></div>
     </div>
     <div class="card">
@@ -2025,7 +2030,7 @@ async function settingsView() {
     toast('تم الحفظ', 'ok');
   });
   $('sIdGo').onclick = () => saveSettings({ pharmacy_name: $('sname').value, pharmacy_address: $('saddr').value,
-    pharmacy_phone: $('sphone').value, receipt_footer: $('sfoot').value });
+    pharmacy_phone: $('sphone').value, receipt_footer: $('sfoot').value, timezone: $('stz').value });
   $('sGo').onclick = () => saveSettings({ near_expiry_days: $('sed').value, low_stock_days: $('slow').value,
     max_discount_pct: $('sdisc').value });
   $('shGo').onclick = () => saveSettings({ shift_max_hours: $('shmax').value, shift_count_cash: $('shcash').checked ? 1 : 0 });

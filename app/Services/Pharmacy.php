@@ -47,9 +47,56 @@ class Pharmacy
         return now()->format('Y-m-d H:i:s');
     }
 
+    /** The clock on the wall: what the pharmacy reads, and where its day and shift end. */
+    public static function tz(): \DateTimeZone
+    {
+        if (self::$tz instanceof \DateTimeZone) return self::$tz;
+        $name = (string) (DB::selectOne("SELECT value FROM ph_settings WHERE key='timezone'")->value ?? '');
+        if ($name === '' || !in_array($name, \DateTimeZone::listIdentifiers(), true)) $name = 'Africa/Cairo';
+
+        return self::$tz = new \DateTimeZone($name);
+    }
+
+    /** The setting changed (or a test starts over): forget the clock we were using. */
+    public static function resetTz(): void
+    {
+        self::$tz = null;
+    }
+
+    /** A stored UTC wall clock as the clock on the wall. */
+    public static function toLocal(?string $utc): ?string
+    {
+        if ($utc === null || $utc === '') return $utc;
+        $d = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', substr($utc, 0, 19), new \DateTimeZone('UTC'));
+        if (!$d) return $utc;
+
+        return $d->setTimezone(self::tz())->format('Y-m-d H:i:s');
+    }
+
+    /** The clock on the wall back to the UTC string we store. */
+    public static function toUtc(?string $local): ?string
+    {
+        if ($local === null || $local === '') return $local;
+        $d = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', substr($local, 0, 19), self::tz());
+        if (!$d) return $local;
+
+        return $d->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    }
+
+    /** The day as the pharmacy counts it, not as the server does. */
     public static function today(): string
     {
-        return now()->format('Y-m-d');
+        return (new \DateTimeImmutable('now', self::tz()))->format('Y-m-d');
+    }
+
+    /** A local calendar day as the stored UTC window [start, end), so a day's sales land on that day. */
+    public static function dayBounds(string $localDay): array
+    {
+        $from = new \DateTimeImmutable($localDay . ' 00:00:00', self::tz());
+        $to = $from->modify('+1 day');
+        $utc = new \DateTimeZone('UTC');
+
+        return [$from->setTimezone($utc)->format('Y-m-d H:i:s'), $to->setTimezone($utc)->format('Y-m-d H:i:s')];
     }
 
     /** Decimal text ("12.5", "1,250.00") into integer piasters, without ever touching a float. */
@@ -74,6 +121,8 @@ class Pharmacy
     }
 
     /** What a fresh install starts with. Anything saved in ph_settings wins over these. */
+    private static ?\DateTimeZone $tz = null;
+
     public const SETTING_DEFAULTS = [
         'near_expiry_days' => '90',
         'max_discount_pct' => '10',
@@ -84,6 +133,8 @@ class Pharmacy
         'low_stock_days' => '14',
         'shift_max_hours' => '12',
         'shift_count_cash' => '1',
+        // Rows are stored as UTC wall clocks; this is the clock people read and the day boundary they work to.
+        'timezone' => 'Africa/Cairo',
     ];
 
     public function settings(): array
@@ -99,6 +150,15 @@ class Pharmacy
     public function settingsSave(array $b, array $me = []): array
     {
         $changes = [];
+        if (array_key_exists('timezone', $b)) {
+            $name = trim((string) $b['timezone']);
+            if (!in_array($name, \DateTimeZone::listIdentifiers(), true)) {
+                throw new PharmacyException('التوقيت مش معروف', 422);
+            }
+            $this->setSetting('timezone', $name);
+            self::resetTz();
+            $changes[] = 'timezone=' . $name;
+        }
         if (array_key_exists('near_expiry_days', $b)) {
             $d = (int) $b['near_expiry_days'];
             if ($d < 1 || $d > 730) throw new PharmacyException('near_expiry_days must be 1..730', 422);
@@ -221,7 +281,7 @@ class Pharmacy
     public function users(): array
     {
         return array_map(fn ($r) => ['id' => (int) $r->id, 'username' => $r->username, 'full_name' => $r->full_name,
-            'role' => $r->role, 'active' => (int) $r->active, 'at' => $r->at], DB::select('SELECT * FROM ph_users ORDER BY id'));
+            'role' => $r->role, 'active' => (int) $r->active, 'at' => self::toLocal($r->at)], DB::select('SELECT * FROM ph_users ORDER BY id'));
     }
 
     public function userSave(array $b, array $me): array
@@ -370,7 +430,7 @@ class Pharmacy
     {
         $this->drug($drugId);
 
-        return array_map(fn ($r) => ['price' => (int) $r->price_cents, 'at' => $r->at, 'note' => $r->note,
+        return array_map(fn ($r) => ['price' => (int) $r->price_cents, 'at' => self::toLocal($r->at), 'note' => $r->note,
             'by' => $r->full_name], DB::select('SELECT p.*, u.full_name FROM drug_prices p
                 LEFT JOIN ph_users u ON u.id=p.user_id WHERE p.drug_id=? ORDER BY p.id DESC LIMIT 30', [$drugId]));
     }
@@ -572,7 +632,7 @@ class Pharmacy
     {
         return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'supplier' => $r->supplier,
             'supplier_invoice_no' => $r->supplier_invoice_no, 'invoice_date' => $r->invoice_date,
-            'total' => (int) $r->total_cents, 'at' => $r->at],
+            'total' => (int) $r->total_cents, 'at' => self::toLocal($r->at)],
             DB::select('SELECT p.*, s.name supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.id DESC LIMIT ' . max(1, min($limit, 200))));
     }
 
@@ -769,7 +829,7 @@ class Pharmacy
             'customer_id' => $s->customer_id === null ? null : (int) $s->customer_id,
             'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
             'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
-            'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
+            'at' => self::toLocal($s->at), 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
             'prescriptions' => $this->prescriptionGet((int) $s->id)['rows'],
             'labels' => $this->doseLabels((int) $s->id)['rows']];
     }
@@ -815,7 +875,7 @@ class Pharmacy
         $sql .= ' ORDER BY h.id DESC';
 
         return array_map(fn ($r) => ['id' => (int) $r->id, 'name' => $r->name, 'customer' => $r->customer,
-            'total' => (int) $r->total_cents, 'at' => $r->at, 'owner' => $r->owner,
+            'total' => (int) $r->total_cents, 'at' => self::toLocal($r->at), 'owner' => $r->owner,
             'count' => count(json_decode((string) $r->lines, true) ?: [])], DB::select($sql, $args));
     }
 
@@ -971,13 +1031,13 @@ class Pharmacy
     public function supplierStatement(int $id): array
     {
         $s = $this->supplier($id);
-        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => $r->at, 'kind' => $r->kind,
+        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => self::toLocal($r->at), 'kind' => $r->kind,
             'amount' => (int) $r->amount_cents, 'method' => $r->method, 'ref' => $r->ref, 'note' => $r->note,
             'by' => $r->full_name],
             DB::select('SELECT l.*, u.full_name FROM supplier_ledger l LEFT JOIN ph_users u ON u.id=l.user_id
                         WHERE l.supplier_id=? ORDER BY l.id DESC LIMIT 300', [$id]));
         $purchases = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'total' => (int) $r->total_cents,
-            'invoice_date' => $r->invoice_date, 'at' => $r->at],
+            'invoice_date' => $r->invoice_date, 'at' => self::toLocal($r->at)],
             DB::select('SELECT * FROM purchases WHERE supplier_id=? ORDER BY id DESC LIMIT 30', [$id]));
 
         return ['supplier' => $s, 'ledger' => $ledger, 'purchases' => $purchases];
@@ -1015,7 +1075,7 @@ class Pharmacy
     {
         return ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'note' => $r->note,
             'credit_limit' => (int) $r->credit_limit_cents, 'balance' => (int) ($r->balance ?? 0),
-            'points' => (int) ($r->points ?? 0), 'at' => $r->at ?? null];
+            'points' => (int) ($r->points ?? 0), 'at' => self::toLocal($r->at) ?? null];
     }
 
     public function customer(int $id): array
@@ -1100,13 +1160,13 @@ class Pharmacy
     public function customerStatement(int $id): array
     {
         $c = $this->customer($id);
-        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => $r->at, 'kind' => $r->kind,
+        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => self::toLocal($r->at), 'kind' => $r->kind,
             'amount' => (int) $r->amount_cents, 'points' => (int) $r->points, 'ref' => $r->ref,
             'note' => $r->note, 'by' => $r->full_name],
             DB::select('SELECT l.*, u.full_name FROM customer_ledger l LEFT JOIN ph_users u ON u.id=l.user_id
                         WHERE l.customer_id=? ORDER BY l.id DESC LIMIT 200', [$id]));
         $sales = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'net' => (int) $r->net_cents,
-            'credit' => (int) $r->credit_cents, 'at' => $r->at],
+            'credit' => (int) $r->credit_cents, 'at' => self::toLocal($r->at)],
             DB::select('SELECT * FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 30', [$id]));
 
         return ['customer' => $c, 'ledger' => $ledger, 'sales' => $sales];
@@ -1445,13 +1505,13 @@ class Pharmacy
         $sql .= ' ORDER BY s.id DESC LIMIT ' . max(1, min($limit, 200));
 
         return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'customer' => $r->customer,
-            'gross' => (int) $r->gross_cents, 'net' => (int) $r->net_cents, 'at' => $r->at, 'cashier' => $r->cashier],
+            'gross' => (int) $r->gross_cents, 'net' => (int) $r->net_cents, 'at' => self::toLocal($r->at), 'cashier' => $r->cashier],
             DB::select($sql, $args));
     }
 
     public function movementOut(object $m): array
     {
-        return ['id' => (int) $m->id, 'at' => $m->at, 'type' => $m->type, 'drug_id' => (int) $m->drug_id,
+        return ['id' => (int) $m->id, 'at' => self::toLocal($m->at), 'type' => $m->type, 'drug_id' => (int) $m->drug_id,
             'batch_id' => (int) $m->batch_id, 'qty' => (int) $m->qty,
             'unit_price' => (int) $m->unit_price_cents, 'unit_cost' => (int) $m->unit_cost_cents,
             'ref' => $m->ref, 'party' => $m->party, 'note' => $m->note,
@@ -1513,11 +1573,11 @@ class Pharmacy
         $sale = DB::selectOne('SELECT id, ref, customer, at FROM sales WHERE id=?', [$saleId]);
 
         return ['sale' => $sale ? ['id' => (int) $sale->id, 'ref' => $sale->ref, 'customer' => (string) $sale->customer,
-            'at' => $sale->at] : null,
+            'at' => self::toLocal($sale->at)] : null,
             'rows' => array_map(fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id,
                 'name_en' => (string) $r->name_en, 'name_ar' => (string) $r->name_ar, 'dose' => (string) $r->dose,
                 'times' => (int) $r->times, 'timing' => (string) $r->timing, 'days' => (int) $r->days,
-                'note' => (string) $r->note, 'at' => $r->at],
+                'note' => (string) $r->note, 'at' => self::toLocal($r->at)],
                 DB::select('SELECT l.*, d.name_en, d.name_ar FROM dose_labels l LEFT JOIN drugs d ON d.id=l.drug_id
                             WHERE l.sale_id=? ORDER BY l.id', [$saleId]))];
     }
@@ -1614,7 +1674,7 @@ class Pharmacy
     {
         $limit = max(1, min($limit, 200));
 
-        return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => (string) $r->ref, 'at' => (string) $r->at,
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => (string) $r->ref, 'at' => (string) self::toLocal($r->at),
             'reason' => (string) $r->reason, 'items' => (int) $r->items, 'qty' => (int) $r->qty,
             'value' => (int) $r->value_cents, 'witness' => (string) $r->witness,
             'by' => (string) ($r->full_name ?: $r->username)],
@@ -1631,7 +1691,7 @@ class Pharmacy
             DB::select('SELECT l.*, d.name_en, d.name_ar FROM destruction_lines l
                 LEFT JOIN drugs d ON d.id=l.drug_id WHERE l.destruction_id=? ORDER BY l.id', [(int) $doc->id]));
 
-        return ['id' => (int) $doc->id, 'ref' => (string) $doc->ref, 'at' => (string) $doc->at,
+        return ['id' => (int) $doc->id, 'ref' => (string) $doc->ref, 'at' => (string) self::toLocal($doc->at),
             'reason' => (string) $doc->reason, 'note' => (string) $doc->note, 'witness' => (string) $doc->witness,
             'items' => (int) $doc->items, 'qty' => (int) $doc->qty, 'value' => (int) $doc->value_cents,
             'by' => (string) ($doc->full_name ?: $doc->username), 'lines' => $lines];
@@ -1913,8 +1973,9 @@ class Pharmacy
     {
         $day = $day ?: self::today();
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) throw new PharmacyException('Date must be YYYY-MM-DD', 422);
+        [$dayFrom, $dayTo] = self::dayBounds($day);
         $rows = DB::select("SELECT m.*, d.name_en FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
-                            WHERE substr(m.at,1,10)=? AND m.type IN ('sale','customer_return') ORDER BY m.id", [$day]);
+                            WHERE m.at >= ? AND m.at < ? AND m.type IN ('sale','customer_return') ORDER BY m.id", [$dayFrom, $dayTo]);
         $revenue = 0;
         $cost = 0;
         $invoices = [];
@@ -1962,7 +2023,7 @@ class Pharmacy
         $saleIds = [];
         $days = [];
         foreach ($rows as $m) {
-            $day = substr($m->at, 0, 10);
+            $day = substr((string) self::toLocal($m->at), 0, 10);
             $days[$day] = $days[$day] ?? ['date' => $day, 'revenue' => 0, 'invoices' => 0, 'units' => 0];
             if ($m->type === 'sale') {
                 $revenue += -(int) $m->qty * (int) $m->unit_price_cents;
@@ -1982,7 +2043,7 @@ class Pharmacy
         $discount = 0;
         foreach ($sales as $sale) {
             $discount += (int) $sale->gross_cents - (int) $sale->net_cents;
-            $day = substr($sale->at, 0, 10);
+            $day = substr((string) self::toLocal($sale->at), 0, 10);
             if (isset($days[$day])) $days[$day]['invoices']++;
         }
         ksort($days);
@@ -1996,9 +2057,10 @@ class Pharmacy
     public function reportSales(string $from = '', string $to = '', bool $withCost = true): array
     {
         [$from, $to] = $this->period($from, $to);
-        // the window starts one second early so a sale at exactly midnight is inside the day
-        $start = date('Y-m-d H:i:s', strtotime($from . ' 00:00:00') - 1);
-        $t = $this->totals($start, $to . ' 23:59:59');
+        // the local days the report asks for, as the UTC window the rows are stored in
+        [$startUtc] = self::dayBounds($from);
+        [, $endUtc] = self::dayBounds($to);
+        $t = $this->totals($startUtc, $endUtc);
         unset($t['sales']);
         $out = array_merge(['from' => $from, 'to' => $to], $t);
         $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
@@ -2017,7 +2079,7 @@ class Pharmacy
                             FROM stock_movements m JOIN drugs d ON d.id=m.drug_id
                             WHERE m.type='sale' AND m.at BETWEEN ? AND ?
                             GROUP BY d.id ORDER BY " . $order . ' LIMIT ' . $limit,
-            [$from . ' 00:00:00', $to . ' 23:59:59']);
+            [self::dayBounds($from)[0], self::dayBounds($to)[1]]);
         $out = array_map(fn ($r) => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
             'qty' => (int) $r->qty, 'revenue' => (int) $r->revenue, 'cost' => (int) $r->cost,
             'profit' => (int) $r->revenue - (int) $r->cost], $rows);
@@ -2030,7 +2092,7 @@ class Pharmacy
     {
         $last = DB::selectOne('SELECT MAX(closed_at) c FROM shift_closes');
 
-        return ($last && $last->c) ? (string) $last->c : self::today() . ' 00:00:00';
+        return ($last && $last->c) ? (string) $last->c : self::dayBounds(self::today())[0];
     }
 
     /** The shift that is open right now. */
@@ -2039,10 +2101,10 @@ class Pharmacy
         $from = $this->shiftStart();
         $to = self::now();
         $t = $this->totals($from, $to);
-        $invoices = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'net' => (int) $r->net_cents, 'at' => $r->at],
+        $invoices = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'net' => (int) $r->net_cents, 'at' => self::toLocal($r->at)],
             $t['sales']);
         unset($t['sales'], $t['days']);
-        $out = array_merge(['from' => $from, 'to' => $to], $t, ['list' => $invoices]);
+        $out = array_merge(['from' => self::toLocal($from), 'to' => self::toLocal($to)], $t, ['list' => $invoices]);
         $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
         // Cash the drawer should hold: what was paid, not what was put on a customer's account.
         $credit = (int) (DB::selectOne('SELECT COALESCE(SUM(credit_cents),0) c FROM sales WHERE at > ? AND at <= ?', [$from, $to])->c ?? 0);
@@ -2094,7 +2156,7 @@ class Pharmacy
         $d = $this->daily(null, $withCost);
         $a = $this->alerts(null, $withCost);
         $recent = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'customer' => $r->customer,
-            'net' => (int) $r->net_cents, 'at' => $r->at],
+            'net' => (int) $r->net_cents, 'at' => self::toLocal($r->at)],
             DB::select('SELECT * FROM sales ORDER BY id DESC LIMIT 8'));
 
         return ['today' => $d, 'counts' => ['expired' => count($a['expired']), 'near_expiry' => count($a['near_expiry']),
