@@ -23,6 +23,16 @@ class SpecProposalTest extends PharmacyBase
         $this->assertTrue($p['complete']);
     }
 
+    public function test_an_enteric_coated_name_written_with_dots_is_still_delayed(): void
+    {
+        $this->admin();
+        $id = $this->drug('EPIFENAC 50 MG 20 E.C. TABS.', 2000);
+
+        $p = $this->api('drug_get', ['id' => $id])['spec_proposal'];
+
+        $this->assertSame('delayed', $p['release_type'], 'E.C. is not the plain tablet');
+    }
+
     public function test_a_name_that_does_not_say_enough_is_not_proposed_as_complete(): void
     {
         $this->admin();

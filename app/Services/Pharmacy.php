@@ -478,7 +478,8 @@ class Pharmacy
     /** A slow-release name is a different medicine from the plain one, so it is read from the name. */
     private static function releaseFromName(string $name): string
     {
-        $n = mb_strtoupper($name);
+        // "E.C. TABS" and "EC TABS" are the same thing, so the dots go before the check.
+        $n = str_replace(['.', '-'], '', mb_strtoupper($name));
         if (preg_match('/\b(SR|XR|CR|ER|MR|RETARD|SUSTAINED|EXTENDED)\b/', $n)) return 'extended';
         if (preg_match('/\b(EC|ENTERIC|DELAYED)\b/', $n)) return 'delayed';
 
