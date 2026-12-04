@@ -941,6 +941,8 @@ function expiryPast(v) {
 function buyLineField(i, key, value) {
   S.buy.lines[i][key] = value;
   if (key === 'qty' || key === 'cost') renderBuyTotal();
+  // the red "عدّت" belongs on the row the moment the month is typed, not after the save
+  if (key === 'expiry') renderBuyLines();
 }
 
 function buyLineRemove(i) { S.buy.lines.splice(i, 1); renderBuyLines(); }
