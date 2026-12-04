@@ -106,6 +106,7 @@ const TABS = [
   ['returns', 'مرتجعات', 'return_customer'],
   ['stock', 'المخزون', null],
   ['count', 'الجرد', 'adjust'],
+  ['destroy', 'الإتلاف', 'adjust'],
   ['alerts', 'التنبيهات', null],
   ['drugs', 'الأصناف', null],
   ['barcode', 'الباركود', 'drugs_edit'],
@@ -145,7 +146,7 @@ function shell() {
 
 function renderTab() {
   const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, customers: customersView, suppliers: suppliersView, alerts: alertsView,
-    drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
+    drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView, destroy: destroyView };
   (map[S.tab] || homeView)();
 }
 
@@ -983,7 +984,7 @@ async function drugStock(drugId) {
     </tbody></table>`;
 }
 
-const typeName = (t) => ({ purchase: 'شراء', sale: 'بيع', customer_return: 'مرتجع عميل', supplier_return: 'مرتجع مورد', adjustment: 'تسوية جرد' }[t] || t);
+const typeName = (t) => ({ purchase: 'شراء', sale: 'بيع', customer_return: 'مرتجع عميل', supplier_return: 'مرتجع مورد', adjustment: 'تسوية جرد', destroy: 'إتلاف' }[t] || t);
 
 const FORM_AR = { tab: 'أقراص', cap: 'كبسول', syrup: 'شراب', susp: 'معلق', inj: 'حقن', amp: 'أمبول', vial: 'فيال',
   supp: 'لبوس', cream: 'كريم', oint: 'مرهم', gel: 'جل', drops: 'قطرة', spray: 'سبراي', sachet: 'أكياس', lotion: 'لوشن',
@@ -1273,6 +1274,138 @@ function printSupplierStatement(st, kindAr, methodAr) {
     <div style="display:flex;justify-content:space-between;font-weight:700"><span>الباقي عليه</span><span>${money(st.supplier.balance)}</span></div>
   </div>`;
   doPrint(80);
+}
+
+/* ----------------------------------------------------------- destructions */
+const DESTROY_REASONS = { expired: 'منتهي الصلاحية', damaged: 'تالف', recall: 'مسحوب من السوق' };
+
+async function destroyView() {
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">إتلاف المخزون</h2><span class="spacer"></span>
+        <span id="dvCount" class="chip bad">...</span></div>
+      <div class="muted small" style="margin-top:6px">اللي بيطلع من الرف هنا بيتسجّل في مستند مرقّم فيه الكمية والقيمة والسبب واسم اللي عمله والشاهد، وينفع تطبعه وتتحفظ منه نسخة ورقية.</div>
+      <div id="dvRows" style="margin-top:10px" class="muted">...</div>
+    </div>
+    <div class="card">
+      <div class="row"><h2 style="margin:0">مستندات الإتلاف</h2><span class="spacer"></span>
+        <button class="b" id="dvPrintLast" style="display:none">طباعة آخر مستند</button></div>
+      <div id="dvDocs" style="margin-top:10px" class="muted">...</div>
+    </div>`;
+
+  let last = null;
+
+  const total = () => {
+    const picked = Array.from(document.querySelectorAll('.dvc')).filter((x) => x.checked);
+    let qty = 0, value = 0;
+    picked.forEach((x) => {
+      const q = Number(document.querySelector(`.dvq[data-batch="${x.dataset.batch}"]`).value) || 0;
+      qty += q;
+      value += q * Number(x.dataset.cost || 0);
+    });
+    const chip = $('dvCount');
+    if (chip) {
+      chip.className = 'chip ' + (picked.length ? 'warn' : 'bad');
+      chip.textContent = picked.length ? `${picked.length} صنف · ${qty} وحدة · ${money(value)} ج.م` : 'مفيش حاجة متحددة';
+    }
+  };
+
+  const load = async () => {
+    const r = await run(() => api('destroy_candidates'));
+    if (!r) return;
+    const rows = r.rows || [];
+    if (!rows.length) {
+      $('dvRows').innerHTML = '<div class="muted">مفيش أي تشغيلة منتهية على الرف دلوقتي. تمام.</div>';
+    } else {
+      $('dvRows').innerHTML = `<table><thead><tr><th></th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th>
+          <th class="num">المتاح</th><th class="num">كمية الإتلاف</th><th class="num">القيمة</th></tr></thead><tbody>
+        ${rows.map((x) => `<tr>
+          <td><input type="checkbox" class="dvc" data-batch="${x.batch_id}" data-cost="${x.value / (x.qty_on_hand || 1)}"></td>
+          <td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+          <td>${esc(x.batch_no)}</td><td>${esc(x.expiry)}</td>
+          <td class="num">${x.qty_on_hand}</td>
+          <td class="num"><input class="dvq" data-batch="${x.batch_id}" type="number" min="0" max="${x.qty_on_hand}" value="${x.qty_on_hand}" style="max-width:90px"></td>
+          <td class="num">${money(x.value)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="row" style="margin-top:12px">
+        <div style="flex:1;min-width:180px"><label>السبب</label>
+          <select id="dvReason">${Object.entries(DESTROY_REASONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+        <div style="flex:1;min-width:180px"><label>الشاهد (اللي واقف معاك)</label>
+          <input id="dvWitness" placeholder="اسم الشاهد" maxlength="60"></div>
+        <div style="flex:2;min-width:220px"><label>ملاحظة على المستند (اختياري)</label>
+          <input id="dvNote" placeholder="مثال: إتلاف شهري" maxlength="120"></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="b pri" id="dvGo">إنشاء المستند وطباعته</button>
+        <span class="muted small">هيطلع من الرف فوراً ويتسجّل باسمك.</span></div>`;
+      document.querySelectorAll('.dvc').forEach((x) => { x.onchange = total; });
+      document.querySelectorAll('.dvq').forEach((x) => { x.oninput = total; });
+      $('dvGo').onclick = () => run(async () => {
+        const lines = Array.from(document.querySelectorAll('.dvc')).filter((x) => x.checked).map((x) => ({
+          batch_id: Number(x.dataset.batch),
+          qty: Number(document.querySelector(`.dvq[data-batch="${x.dataset.batch}"]`).value) || 0,
+        })).filter((l) => l.qty > 0);
+        if (!lines.length) return toast('اختار صنف واحد على الأقل', 'warn');
+        if (!confirm(`هيتشال ${lines.length} صنف من المخزون ويتسجل مستند إتلاف. تمام؟`)) return;
+        const doc = await api('destroy_save', { reason: $('dvReason').value, witness: $('dvWitness').value.trim(),
+          note: $('dvNote').value.trim(), lines });
+        toast('اتعمل مستند الإتلاف ' + doc.ref, 'ok');
+        last = doc;
+        printDestroy(doc);
+        destroyView();
+      });
+    }
+    total();
+
+    const d = await run(() => api('destroy_list', { limit: 50 }));
+    if (!d) return;
+    if (!d.rows.length) { $('dvDocs').innerHTML = '<div class="muted">مفيش مستندات إتلاف لسه.</div>'; return; }
+    $('dvDocs').innerHTML = `<table><thead><tr><th>المستند</th><th>التاريخ</th><th>السبب</th>
+        <th class="num">أصناف</th><th class="num">وحدات</th><th class="num">القيمة</th><th>بواسطة</th><th></th></tr></thead><tbody>
+      ${d.rows.map((x) => `<tr><td>${esc(x.ref)}</td><td>${esc(arDate(String(x.at).slice(0, 10)))}</td>
+        <td>${esc(DESTROY_REASONS[x.reason] || x.reason)}</td><td class="num">${x.items}</td><td class="num">${x.qty}</td>
+        <td class="num">${money(x.value)}</td><td>${esc(x.by)}</td>
+        <td><button class="sm" data-doc="${x.id}">عرض وطباعة</button></td></tr>`).join('')}
+    </tbody></table>`;
+    Array.from(document.querySelectorAll('#dvDocs button[data-doc]')).forEach((b) => {
+      b.onclick = () => run(async () => {
+        const doc = await api('destroy_get', { id: Number(b.dataset.doc) });
+        last = doc;
+        printDestroy(doc);
+      });
+    });
+  };
+
+  await load();
+}
+
+function printDestroy(doc) {
+  const rows = doc.lines.map((l, i) => `<tr><td>${i + 1}</td>
+    <td>${esc(l.name_en)}${l.name_ar ? `<br><small>${esc(l.name_ar)}</small>` : ''}</td>
+    <td>${esc(l.batch_no)}</td><td>${esc(l.expiry)}</td>
+    <td class="num">${l.qty}</td><td class="num">${money(l.cost)}</td><td class="num">${money(l.value)}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:190mm;font-family:Tahoma;font-size:12px">
+    ${printHead()}
+    <div style="text-align:center;font-size:16px;font-weight:700;margin:6px 0">مستند إتلاف مخزون</div>
+    <table style="width:100%;font-size:12px;margin-bottom:6px"><tr>
+      <td>رقم المستند: <b>${esc(doc.ref)}</b></td>
+      <td>التاريخ: <b>${esc(arDate(String(doc.at).slice(0, 10)))}</b></td>
+      <td>السبب: <b>${esc(DESTROY_REASONS[doc.reason] || doc.reason)}</b></td></tr>
+      <tr><td>اللي عمله: <b>${esc(doc.by)}</b></td>
+      <td>الشاهد: <b>${esc(doc.witness || '—')}</b></td>
+      <td>أصناف: <b>${doc.items}</b> · وحدات: <b>${doc.qty}</b></td></tr></table>
+    <table style="width:100%;font-size:12px" border="1" cellspacing="0" cellpadding="4">
+      <thead><tr><th>م</th><th>الصنف</th><th>التشغيلة</th><th>الصلاحية</th><th>الكمية</th><th>سعر التكلفة</th><th>القيمة</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td colspan="6" style="text-align:left;font-weight:700">إجمالي القيمة</td>
+        <td class="num" style="font-weight:700">${money(doc.value)} ج.م</td></tr></tfoot></table>
+    ${doc.note ? `<div style="margin-top:6px">ملاحظة: ${esc(doc.note)}</div>` : ''}
+    <div style="margin-top:8px">تم إخراج الكميات المذكورة من المخزون، واتلافها بطريقة آمنة بعيد عن الأدوية الصالحة.</div>
+    <table style="width:100%;font-size:12px;margin-top:26px"><tr>
+      <td style="text-align:center;padding-top:18px">توقيع المسؤول<br><br>_______________</td>
+      <td style="text-align:center;padding-top:18px">توقيع الشاهد<br><br>_______________</td>
+      <td style="text-align:center;padding-top:18px">مدير الصيدلية<br><br>_______________</td></tr></table>
+  </div>`;
+  doPrint();
 }
 
 /* --------------------------------------------------------------- customers */

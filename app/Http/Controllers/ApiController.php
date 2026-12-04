@@ -44,6 +44,7 @@ class ApiController extends Controller
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
         'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
+        'destroy_candidates' => 'adjust', 'destroy_save' => 'adjust', 'destroy_list' => 'adjust', 'destroy_get' => 'adjust',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -264,6 +265,10 @@ class ApiController extends Controller
             case 'dose_save': return $ph->doseSave($b, $u);
             case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
             case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
+            case 'destroy_candidates': return ['rows' => $ph->destroyCandidates()];
+            case 'destroy_save': return $ph->destroySave($b, $u);
+            case 'destroy_list': return ['rows' => $ph->destroyList((int) ($b['limit'] ?? 50))];
+            case 'destroy_get': return $ph->destroyGet((int) ($b['id'] ?? 0));
             case 'prescription_delete': return $ph->prescriptionDelete((int) ($b['id'] ?? 0), $u);
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
             case 'shift_close': return $ph->shiftClose($u, $b);

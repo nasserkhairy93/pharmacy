@@ -1532,6 +1532,111 @@ class Pharmacy
         return ['deleted' => true];
     }
 
+    // ------------------------------------------------------------ destructions
+
+    /** The expired batches still sitting on the shelf, ready to be written off. */
+    public function destroyCandidates(): array
+    {
+        $today = self::today();
+        $rows = DB::select('SELECT b.id, b.batch_no, b.expiry, b.qty_on_hand, b.cost_cents,
+                       d.id drug_id, d.name_en, d.name_ar
+                FROM batches b JOIN drugs d ON d.id=b.drug_id
+                WHERE b.qty_on_hand>0 AND b.expiry < ? ORDER BY b.expiry, d.name_en', [$today]);
+
+        return array_map(fn ($r) => ['batch_id' => (int) $r->id, 'drug_id' => (int) $r->drug_id,
+            'name_en' => (string) $r->name_en, 'name_ar' => (string) $r->name_ar, 'batch_no' => (string) $r->batch_no,
+            'expiry' => (string) $r->expiry, 'qty_on_hand' => (int) $r->qty_on_hand,
+            'value' => (int) $r->qty_on_hand * (int) $r->cost_cents], $rows);
+    }
+
+    /** Write off the chosen batches in one numbered document and take them off the shelf. */
+    public function destroySave(array $b, array $me): array
+    {
+        $reason = (string) ($b['reason'] ?? 'expired');
+        if (!in_array($reason, ['expired', 'damaged', 'recall'], true)) {
+            throw new PharmacyException('سبب الإتلاف مش معروف', 422);
+        }
+        $note = mb_substr(trim((string) ($b['note'] ?? '')), 0, 255);
+        $witness = mb_substr(trim((string) ($b['witness'] ?? '')), 0, 120);
+        $lines = is_array($b['lines'] ?? null) ? $b['lines'] : [];
+        if (!$lines) throw new PharmacyException('اختار صنف واحد على الأقل', 422);
+        $today = self::today();
+
+        return DB::transaction(function () use ($reason, $note, $witness, $lines, $today, $me) {
+            $ref = $this->nextRef('D');
+            DB::insert('INSERT INTO destructions(ref,at,user_id,reason,note,witness,items,qty,value_cents) VALUES(?,?,?,?,?,?,0,0,0)',
+                [$ref, self::now(), (int) $me['id'], $reason, $note, $witness]);
+            $docId = (int) DB::getPdo()->lastInsertId();
+
+            $items = 0;
+            $totalQty = 0;
+            $value = 0;
+            foreach ($lines as $line) {
+                $batchId = (int) ($line['batch_id'] ?? 0);
+                $qty = (int) ($line['qty'] ?? 0);
+                $batch = DB::selectOne('SELECT * FROM batches WHERE id=?', [$batchId]);
+                if (!$batch) throw new PharmacyException('التشغيلة مش موجودة', 404);
+                if ($qty <= 0) throw new PharmacyException('الكمية لازم تكون أكبر من صفر', 422);
+                if ($qty > (int) $batch->qty_on_hand) {
+                    throw new PharmacyException('التشغيلة فيها ' . $batch->qty_on_hand . ' بس', 409);
+                }
+                if ($reason === 'expired' && (string) $batch->expiry >= $today) {
+                    throw new PharmacyException('التشغيلة ' . $batch->batch_no . ' لسه مش منتهية (' . $batch->expiry . ')', 422);
+                }
+
+                DB::update('UPDATE batches SET qty_on_hand=qty_on_hand-? WHERE id=?', [$qty, $batchId]);
+                $this->move('destroy', (int) $batch->drug_id, $batchId, -$qty, 0, (int) $batch->cost_cents,
+                    $ref, '', $reason, null, null, null, (int) $me['id']);
+                DB::insert('INSERT INTO destruction_lines(destruction_id,batch_id,drug_id,batch_no,expiry,qty,cost_cents) VALUES(?,?,?,?,?,?,?)',
+                    [$docId, $batchId, (int) $batch->drug_id, (string) $batch->batch_no, (string) $batch->expiry, $qty, (int) $batch->cost_cents]);
+
+                $items++;
+                $totalQty += $qty;
+                $value += $qty * (int) $batch->cost_cents;
+            }
+            DB::update('UPDATE destructions SET items=?,qty=?,value_cents=? WHERE id=?', [$items, $totalQty, $value, $docId]);
+            $this->audit((int) $me['id'], 'destroy', $ref . ' ' . $items . ' items ' . $totalQty . ' units ' . ($value / 100));
+
+            return $this->destroyGet($docId);
+        });
+    }
+
+    public function destroyGet(int $id): array
+    {
+        $doc = DB::selectOne('SELECT x.*, u.full_name, u.username FROM destructions x
+                LEFT JOIN ph_users u ON u.id=x.user_id WHERE x.id=?', [$id]);
+        if (!$doc) throw new PharmacyException('مستند الإتلاف مش موجود', 404);
+
+        return $this->destroyOut($doc);
+    }
+
+    public function destroyList(int $limit = 50): array
+    {
+        $limit = max(1, min($limit, 200));
+
+        return array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => (string) $r->ref, 'at' => (string) $r->at,
+            'reason' => (string) $r->reason, 'items' => (int) $r->items, 'qty' => (int) $r->qty,
+            'value' => (int) $r->value_cents, 'witness' => (string) $r->witness,
+            'by' => (string) ($r->full_name ?: $r->username)],
+            DB::select('SELECT x.*, u.full_name, u.username FROM destructions x
+                LEFT JOIN ph_users u ON u.id=x.user_id ORDER BY x.id DESC LIMIT ' . $limit));
+    }
+
+    private function destroyOut(object $doc): array
+    {
+        $lines = array_map(fn ($r) => ['id' => (int) $r->id, 'batch_id' => (int) $r->batch_id,
+            'drug_id' => (int) $r->drug_id, 'name_en' => (string) ($r->name_en ?? ''), 'name_ar' => (string) ($r->name_ar ?? ''),
+            'batch_no' => (string) $r->batch_no, 'expiry' => (string) $r->expiry, 'qty' => (int) $r->qty,
+            'cost' => (int) $r->cost_cents, 'value' => (int) $r->qty * (int) $r->cost_cents],
+            DB::select('SELECT l.*, d.name_en, d.name_ar FROM destruction_lines l
+                LEFT JOIN drugs d ON d.id=l.drug_id WHERE l.destruction_id=? ORDER BY l.id', [(int) $doc->id]));
+
+        return ['id' => (int) $doc->id, 'ref' => (string) $doc->ref, 'at' => (string) $doc->at,
+            'reason' => (string) $doc->reason, 'note' => (string) $doc->note, 'witness' => (string) $doc->witness,
+            'items' => (int) $doc->items, 'qty' => (int) $doc->qty, 'value' => (int) $doc->value_cents,
+            'by' => (string) ($doc->full_name ?: $doc->username), 'lines' => $lines];
+    }
+
     // ---------------------------------------------------------- prescriptions
 
     /** Keep the photo of the prescription with the invoice, on this machine only. */
