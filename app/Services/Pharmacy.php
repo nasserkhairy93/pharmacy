@@ -73,9 +73,22 @@ class Pharmacy
         return $sign * ((int) $m[2] * 100 + $frac);
     }
 
+    /** What a fresh install starts with. Anything saved in ph_settings wins over these. */
+    public const SETTING_DEFAULTS = [
+        'near_expiry_days' => '90',
+        'max_discount_pct' => '10',
+        'pharmacy_name' => 'الصيدلية',
+        'pharmacy_address' => '',
+        'pharmacy_phone' => '',
+        'receipt_footer' => 'شكرًا لزيارتكم',
+        'low_stock_days' => '14',
+        'shift_max_hours' => '12',
+        'shift_count_cash' => '1',
+    ];
+
     public function settings(): array
     {
-        $out = ['near_expiry_days' => '90', 'max_discount_pct' => (string) self::DEFAULT_MAX_DISCOUNT_PCT];
+        $out = self::SETTING_DEFAULTS;
         foreach (DB::select('SELECT key, value FROM ph_settings') as $r) {
             $out[$r->key] = (string) $r->value;
         }
@@ -99,6 +112,32 @@ class Pharmacy
             }
             $this->setSetting('max_discount_pct', (string) (int) $raw);
             $changes[] = 'max_discount_pct=' . (int) $raw;
+        }
+        // What goes on the head and the foot of every printed slip.
+        foreach (['pharmacy_name' => 80, 'pharmacy_address' => 160, 'pharmacy_phone' => 40, 'receipt_footer' => 200] as $key => $max) {
+            if (!array_key_exists($key, $b)) continue;
+            $v = trim((string) $b[$key]);
+            if (mb_strlen($v) > $max) throw new PharmacyException($key . ' is too long (max ' . $max . ')', 422);
+            if ($key === 'pharmacy_name' && $v === '') throw new PharmacyException('pharmacy_name is required', 422);
+            $this->setSetting($key, $v);
+            $changes[] = $key . '=' . $v;
+        }
+        if (array_key_exists('low_stock_days', $b)) {
+            $d = (int) $b['low_stock_days'];
+            if ($d < 0 || $d > 180) throw new PharmacyException('low_stock_days must be 0..180', 422);
+            $this->setSetting('low_stock_days', (string) $d);
+            $changes[] = 'low_stock_days=' . $d;
+        }
+        if (array_key_exists('shift_max_hours', $b)) {
+            $h = (int) $b['shift_max_hours'];
+            if ($h < 1 || $h > 48) throw new PharmacyException('shift_max_hours must be 1..48', 422);
+            $this->setSetting('shift_max_hours', (string) $h);
+            $changes[] = 'shift_max_hours=' . $h;
+        }
+        if (array_key_exists('shift_count_cash', $b)) {
+            $on = ((int) $b['shift_count_cash']) ? '1' : '0';
+            $this->setSetting('shift_count_cash', $on);
+            $changes[] = 'shift_count_cash=' . $on;
         }
         if ($changes) {
             $this->audit(isset($me['id']) ? (int) $me['id'] : null, 'settings', implode(' ', $changes));
@@ -804,10 +843,11 @@ class Pharmacy
      * ahead. A drug with no batch and no movement has never been stocked here (the catalog is
      * 25,000 items), so it is not something to order.
      */
-    public function reorderSuggest(int $days = 30, int $coverDays = 14): array
+    public function reorderSuggest(?int $days = null, ?int $coverDays = null): array
     {
-        $days = max(1, min($days, 365));
-        $coverDays = max(1, min($coverDays, 120));
+        $days = max(1, min($days ?? 30, 365));
+        $setting = (int) ($this->settings()['low_stock_days'] ?? 14);
+        $coverDays = max(1, min($coverDays ?? ($setting > 0 ? $setting : 14), 120));
         $since = date('Y-m-d', strtotime(self::today() . ' -' . $days . ' days')) . ' 00:00:00';
         $rows = DB::select("SELECT * FROM (
                 SELECT d.id, d.name_en, d.name_ar, d.min_stock, d.price_cents,
@@ -1580,7 +1620,29 @@ class Pharmacy
             $soon = array_map([self::class, 'withoutCost'], $soon);
         }
 
-        return ['expired' => $expired, 'near_expiry' => $soon, 'low_stock' => $low, 'days' => $days];
+        // What the shelf will run out of inside the warning window, from what actually sold lately.
+        $coverDays = (int) ($this->settings()['low_stock_days'] ?? 0);
+        $lowCover = [];
+        if ($coverDays > 0) {
+            $since = date('Y-m-d', strtotime($today . ' -30 days')) . ' 00:00:00';
+            $rows = DB::select('SELECT d.id, d.name_en, d.name_ar, d.min_stock,
+                       COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty,
+                       COALESCE((SELECT SUM(-m.qty) FROM stock_movements m WHERE m.drug_id=d.id AND m.type=? AND m.at >= ?),0) sold
+                FROM drugs d WHERE d.active=1 AND d.id IN (SELECT DISTINCT drug_id FROM stock_movements)', ['sale', $since]);
+            foreach ($rows as $r) {
+                $perDay = (int) $r->sold / 30;
+                if ($perDay <= 0) continue;
+                $qty = (int) $r->qty;
+                $cover = (int) floor($qty / $perDay);
+                if ($cover > $coverDays) continue;
+                $lowCover[] = ['drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+                    'min_stock' => (int) $r->min_stock], 'qty' => $qty, 'per_day' => round($perDay, 1), 'cover_days' => $cover];
+            }
+            usort($lowCover, fn ($a, $b) => $a['cover_days'] <=> $b['cover_days']);
+        }
+
+        return ['expired' => $expired, 'near_expiry' => $soon, 'low_stock' => $low, 'low_cover' => $lowCover,
+            'cover_days' => $coverDays, 'days' => $days];
     }
 
     public function daily(?string $day = null, bool $withCost = true): array
@@ -1718,27 +1780,45 @@ class Pharmacy
         unset($t['sales'], $t['days']);
         $out = array_merge(['from' => $from, 'to' => $to], $t, ['list' => $invoices]);
         $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
+        // Cash the drawer should hold: what was paid, not what was put on a customer's account.
+        $credit = (int) (DB::selectOne('SELECT COALESCE(SUM(credit_cents),0) c FROM sales WHERE at > ? AND at <= ?', [$from, $to])->c ?? 0);
+        $out['credit'] = $credit;
+        $out['cash_expected'] = $out['revenue'] - $credit;
+        $out['hours_open'] = round(max(0, strtotime($to) - strtotime($from)) / 3600, 1);
+        $out['max_hours'] = (int) ($this->settings()['shift_max_hours'] ?? 12);
+        $out['count_cash'] = ((string) ($this->settings()['shift_count_cash'] ?? '1')) === '1';
 
         return $withCost ? $out : self::withoutCost($out);
     }
 
     /** Close the open shift: record it, and hand back what it was. */
-    public function shiftClose(array $me): array
+    public function shiftClose(array $me, array $b = []): array
     {
         $shift = $this->shiftCurrent(true);
         if ($shift['invoices'] === 0 && $shift['returns'] === 0) {
             throw new PharmacyException('مفيش حركة في الوردية دي، مفيش حاجة تتقفل', 422);
         }
+        $counted = null;
+        $raw = $b['counted_cash'] ?? null;
+        if ($raw !== null && trim((string) $raw) !== '') {
+            $counted = self::money($raw);
+            if ($counted < 0) throw new PharmacyException('counted_cash must be 0 or more', 422);
+        }
+        $diff = $counted === null ? null : $counted - $shift['cash_expected'];
         $id = (int) DB::table('shift_closes')->insertGetId([
             'opened_at' => $shift['from'], 'closed_at' => self::now(),
             'user_id' => (int) $me['id'], 'invoices' => $shift['invoices'],
             'revenue_cents' => $shift['revenue'], 'cost_cents' => $shift['cost'], 'profit_cents' => $shift['profit'],
             'discount_cents' => $shift['discount'], 'returns_cents' => $shift['returns'],
+            'counted_cash_cents' => $counted, 'cash_diff_cents' => $diff,
         ]);
-        $this->audit((int) $me['id'], 'shift_close', '#' . $id . ' ' . $shift['invoices'] . ' invoices ' . ($shift['revenue'] / 100));
+        $this->audit((int) $me['id'], 'shift_close', '#' . $id . ' ' . $shift['invoices'] . ' invoices ' . ($shift['revenue'] / 100)
+            . ($counted === null ? '' : ' counted ' . ($counted / 100) . ' diff ' . ($diff / 100)));
 
         $out = $shift;
         $out['id'] = $id;
+        $out['counted_cash'] = $counted;
+        $out['cash_diff'] = $diff;
 
         return $this->seesCost($me) ? $out : self::withoutCost($out);
     }

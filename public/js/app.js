@@ -121,7 +121,7 @@ function shell() {
   const tabs = TABS.filter(([, , perm]) => !perm || can(perm));
   $('app').innerHTML = `
     <header class="top">
-      <h1>💊 الصيدلية</h1>
+      <h1>💊 ${esc((S.settings || {}).pharmacy_name || 'الصيدلية')}</h1>
       <div class="row">
         <span class="who">${esc(S.user.full_name || S.user.username)} · ${ROLES[S.user.role] || S.user.role}</span>
         <button id="btnAcct">حسابي</button>
@@ -132,7 +132,11 @@ function shell() {
     <main id="main"></main>`;
   $('tabs').onclick = (e) => {
     const b = e.target.closest('button[data-tab]');
-    if (b) { S.tab = b.dataset.tab; shell(); }
+    if (b) {
+      S.tab = b.dataset.tab;
+      shell();
+      api('settings').then((x) => { S.settings = x || S.settings; }).catch(() => {});
+    }
   };
   $('btnOut').onclick = async () => { await fetch('/api/logout', { method: 'POST', headers: { 'X-CSRF-TOKEN': CSRF } }); S.user = null; loginView(); };
   $('btnAcct').onclick = accountDlg;
@@ -480,10 +484,23 @@ async function saveSale() {
   openSale(sale.id);
 }
 
+/* The pharmacy's own head and foot on every printed slip, from the settings screen. */
+const printHead = (big = true) => {
+  const s = S.settings || {};
+  const out = [`<div style="text-align:center;font-weight:700;font-size:${big ? 15 : 14}px">${esc(s.pharmacy_name || 'الصيدلية')}</div>`];
+  if (s.pharmacy_address) out.push(`<div style="text-align:center;font-size:10px">${esc(s.pharmacy_address)}</div>`);
+  if (s.pharmacy_phone) out.push(`<div style="text-align:center;font-size:10px;direction:ltr">${esc(s.pharmacy_phone)}</div>`);
+  return out.join('');
+};
+const printFoot = () => {
+  const f = (S.settings || {}).receipt_footer;
+  return f ? `<div style="text-align:center;margin-top:6px">${esc(f)}</div>` : '';
+};
+
 function printSale(sale) {
   const rows = sale.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${Math.abs(l.qty)}</td><td>${money(l.unit_price)}</td><td>${money(Math.abs(l.qty) * l.unit_price)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    ${printHead()}
     <div style="text-align:center">${esc(sale.ref)} · ${esc(sale.at)}</div>
     <div style="text-align:center">${esc(sale.customer || '')}</div>
     <hr>
@@ -494,7 +511,7 @@ function printSale(sale) {
     ${sale.points_cents ? `<div style="display:flex;justify-content:space-between"><span>نقاط مستخدمة</span><span>−${money(sale.points_cents)}</span></div>` : ''}
     <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px"><span>الإجمالي</span><span>${money(sale.net)}</span></div>
     ${sale.credit_cents ? `<div style="display:flex;justify-content:space-between;font-weight:700"><span>آجل (على الحساب)</span><span>${money(sale.credit_cents)}</span></div>` : ''}
-    <div style="text-align:center;margin-top:6px">شكرًا لزيارتكم</div>
+    ${printFoot()}
   </div>`;
   setTimeout(() => window.print(), 80);
 }
@@ -763,7 +780,7 @@ async function alertsView() {
 
 function printReorder(rows) {
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    ${printHead()}
     <div style="text-align:center">اقتراح طلبية · ${new Date().toISOString().slice(0, 10)}</div>
     <hr>
     <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>اطلب</th></tr></thead><tbody>
@@ -1002,7 +1019,7 @@ function printSupplierStatement(st, kindAr, methodAr) {
   const rows = st.ledger.map((l) => `<tr><td>${esc(l.at.slice(0, 10))}</td><td>${kindAr[l.kind] || l.kind}</td>
     <td>${l.amount > 0 ? money(l.amount) : '−' + money(-l.amount)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:11px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    ${printHead(false)}
     <div style="text-align:center">كشف حساب مورد</div>
     <div style="text-align:center">${esc(st.supplier.name)}${st.supplier.phone ? ' · ' + esc(st.supplier.phone) : ''}</div>
     <hr>
@@ -1098,7 +1115,7 @@ function printStatement(st, kindAr) {
   const rows = st.ledger.map((l) => `<tr><td>${esc(l.at.slice(0, 10))}</td><td>${kindAr[l.kind] || l.kind}</td>
     <td>${l.amount ? money(l.amount) : '—'}</td><td>${l.points || ''}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:11px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    ${printHead(false)}
     <div style="text-align:center">كشف حساب</div>
     <div style="text-align:center">${esc(st.customer.name)}${st.customer.phone ? ' · ' + esc(st.customer.phone) : ''}</div>
     <hr>
@@ -1210,7 +1227,7 @@ function printCount(rows) {
       <td class="num">${b.qty_on_hand}</td><td></td></tr>`));
   });
   $('print').innerHTML = `<div style="font-family:Tahoma;font-size:11px;padding:3mm">
-    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    ${printHead(false)}
     <div style="text-align:center">ورقة جرد · ${new Date().toISOString().slice(0, 10)}</div>
     <div style="text-align:center;font-size:10px">اكتب الكمية الفعلية في الخانة الفاضية</div><hr>
     <table style="width:100%;font-size:10px"><thead><tr><th>الصنف</th><th>التشغيلة · الصلاحية</th><th>النظام</th><th>العدّ</th></tr></thead><tbody>
@@ -1245,7 +1262,13 @@ async function renderAlerts() {
       ${a.low_stock.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th class="num">الحد الأدنى</th></tr></thead><tbody>
         ${a.low_stock.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td><td class="num">${x.qty}</td><td class="num">${x.drug.min_stock}</td></tr>`).join('')}
       </tbody></table>` : '<div class="muted">لا يوجد</div>'}
-    </div>`;
+    </div>
+    ${a.cover_days ? `<div class="card"><h2>هيخلص خلال ${a.cover_days} يوم <span class="chip warn">${a.low_cover.length}</span></h2>
+      <div class="muted small">من اللي اتباع في آخر 30 يوم: الرصيد الحالي يكفي أقل من ${a.cover_days} يوم.</div>
+      ${a.low_cover.length ? `<table style="margin-top:8px"><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th class="num">بيتباع/يوم</th><th class="num">يكفي (يوم)</th></tr></thead><tbody>
+        ${a.low_cover.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td><td class="num">${x.qty}</td><td class="num">${x.per_day}</td><td class="num">${x.cover_days}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">مفيش حاجة هتخلص في المدة دي</div>'}
+    </div>` : ''}`;
 }
 
 /* ------------------------------------------------------------------- drugs */
@@ -1358,15 +1381,40 @@ async function drugForm(id) {
 async function usersView() {
   const r = await run(() => api('users'));
   if (!r) return;
+  const roleKeys = Array.isArray(r.roles) ? r.roles : Object.keys(ROLES);
   $('main').innerHTML = `
     <div class="card">
       <div class="row"><h2 style="margin:0">المستخدمين</h2><span class="spacer"></span><button class="b pri" onclick="userForm()">+ مستخدم</button></div>
       <table style="margin-top:10px"><thead><tr><th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>الحالة</th><th></th></tr></thead><tbody>
         ${r.rows.map((u) => `<tr><td>${esc(u.username)}</td><td>${esc(u.full_name)}</td><td>${ROLES[u.role] || u.role}</td>
           <td>${u.active ? '<span class="chip ok">مفعّل</span>' : '<span class="chip">موقوف</span>'}</td>
-          <td><button class="sm" onclick="userForm(${u.id})">تعديل</button></td></tr>`).join('')}
+          <td><button class="sm" onclick="userForm(${u.id})">تعديل</button>
+            <button class="sm" onclick="userToggle(${u.id},${u.active ? 1 : 0})">${u.active ? 'إيقاف' : 'تفعيل'}</button></td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <div class="card">
+      <h2>الصلاحيات حسب الدور</h2>
+      <div class="muted small">دي الصلاحيات المطبّقة فعلاً في البرنامج. المدير هو الوحيد اللي بيدخل شاشة المستخدمين والإعدادات.</div>
+      <table style="margin-top:10px"><thead><tr><th>الصلاحية</th>${roleKeys.map((k) => `<th style="text-align:center">${esc(r.roles[k] || k)}</th>`).join('')}</tr></thead><tbody>
+        ${Object.entries(r.perms || {}).map(([perm, roles]) => `<tr><td>${esc(PERM_AR[perm] || perm)}</td>
+          ${roleKeys.map((k) => `<td style="text-align:center">${roles.includes(k) ? '<span class="chip ok">✓</span>' : '<span class="muted">—</span>'}</td>`).join('')}</tr>`).join('')}
+        <tr><td>يشوف التكلفة والربح</td>${roleKeys.map((k) => `<td style="text-align:center">${['admin', 'pharmacist'].includes(k) ? '<span class="chip ok">✓</span>' : '<span class="muted">—</span>'}</td>`).join('')}</tr>
       </tbody></table>
     </div>`;
+}
+
+const PERM_AR = { sell: 'بيع', return_customer: 'مرتجع عميل', return_supplier: 'مرتجع للمورد', purchase: 'شراء',
+  drugs_edit: 'إضافة وتعديل الأصناف', adjust: 'جرد وتسويات المخزون', reports: 'التقارير', users: 'إدارة المستخدمين والإعدادات',
+  customers_edit: 'تعديل العملاء', suppliers_edit: 'تعديل الموردين' };
+
+async function userToggle(id, active) {
+  const u = (await api('users')).rows.find((x) => x.id === id);
+  if (!u) return;
+  await run(async () => {
+    await api('user_save', { id: u.id, username: u.username, full_name: u.full_name, role: u.role, password: '', active: active ? 0 : 1 });
+    toast(active ? 'اتوقف الحساب' : 'اتفعّل الحساب', 'ok');
+    usersView();
+  });
 }
 
 async function userForm(id) {
@@ -1460,7 +1508,7 @@ function printReport(r) {
   const s = r.sum;
   const rows = r.top.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.qty}</td><td>${money(x.revenue)}</td></tr>`).join('');
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    ${printHead()}
     <div style="text-align:center">تقرير من ${esc(s.from)} إلى ${esc(s.to)}</div>
     <hr>
     <div style="display:flex;justify-content:space-between"><span>المبيعات</span><span>${money(s.revenue)}</span></div>
@@ -1484,7 +1532,8 @@ async function shiftView() {
   $('main').innerHTML = `
     <div class="card">
       <div class="row"><h2 style="margin:0">الوردية المفتوحة</h2><span class="spacer"></span>
-        <span class="muted small">من ${esc(s.from)}</span>
+        <span class="muted small">من ${esc(s.from)} · ${s.hours_open} ساعة</span>
+        ${s.hours_open > s.max_hours ? `<span class="chip warn">مفتوحة أكتر من ${s.max_hours} ساعة</span>` : ''}
         <button class="b pri" id="shClose">تقفيل الوردية</button></div>
       <div class="grid cols-4" style="margin-top:12px">
         ${card('مبيعات الوردية', money(s.revenue))}
@@ -1492,22 +1541,32 @@ async function shiftView() {
         ${card('فواتير', s.invoices)}
         ${card('خصم ممنوح', money(s.discount))}
         ${card('مرتجعات', money(s.returns))}
+        ${card('على حساب عملاء', money(s.credit))}
+        ${card('المتوقع في الدرج (تقديري)', money(s.cash_expected))}
       </div>
       <div style="margin-top:12px">${s.list.length ? `<table><thead><tr><th>الفاتورة</th><th>الوقت</th><th class="num">الصافي</th></tr></thead><tbody>
         ${s.list.map((x) => `<tr><td>${esc(x.ref)}</td><td>${esc((x.at || '').slice(11, 16))}</td><td class="num">${money(x.net)}</td></tr>`).join('')}
       </tbody></table>` : '<div class="muted">مفيش فواتير في الوردية دي لسه.</div>'}</div>
     </div>`;
-  $('shClose').onclick = () => run(async () => {
-    const r = await api('shift_close');
-    toast('اتقفلت الوردية #' + r.id, 'ok');
+  const closeShift = (payload) => run(async () => {
+    const r = await api('shift_close', payload || {});
+    closeModal(); toast('اتقفلت الوردية #' + r.id, 'ok');
     printShift(r);
     shiftView();
   });
+  $('shClose').onclick = () => {
+    if (!s.count_cash) { closeShift({}); return; }
+    modal(`<h3 style="margin-top:0">تقفيل الوردية</h3>
+      <div class="muted small">عدّ النقدية اللي في الدرج واكتبها. المتوقع تقديري ${money(s.cash_expected)} ج.م (مبيعات ناقص اللي على حساب عملاء). الفرق بيتسجل ويطبع.</div>
+      <label>النقدية المعدودة (ج.م)</label><input id="shCash" inputmode="decimal" value="${(s.cash_expected / 100).toFixed(2)}">
+      <div class="row" style="margin-top:12px"><button class="b pri" id="shOk">اقفل الوردية</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+    $('shOk').onclick = () => closeShift({ counted_cash: $('shCash').value });
+  };
 }
 
 function printShift(s) {
   $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
-    <div style="text-align:center;font-weight:700;font-size:15px">الصيدلية</div>
+    ${printHead()}
     <div style="text-align:center">تقفيل وردية ${s.id ? '#' + s.id : ''}</div>
     <div style="text-align:center">${esc(s.from)} → ${esc(s.to)}</div>
     <hr>
@@ -1516,6 +1575,11 @@ function printShift(s) {
     <div style="display:flex;justify-content:space-between"><span>فواتير</span><span>${s.invoices}</span></div>
     <div style="display:flex;justify-content:space-between"><span>خصم</span><span>${money(s.discount)}</span></div>
     <div style="display:flex;justify-content:space-between"><span>مرتجعات</span><span>${money(s.returns)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>على حساب عملاء</span><span>${money(s.credit)}</span></div>
+    ${s.counted_cash !== null && s.counted_cash !== undefined ? `<hr>
+      <div style="display:flex;justify-content:space-between"><span>المتوقع في الدرج (تقديري)</span><span>${money(s.cash_expected)}</span></div>
+      <div style="display:flex;justify-content:space-between"><span>المعدود</span><span>${money(s.counted_cash)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-weight:700"><span>الفرق</span><span dir="ltr">${s.cash_diff === 0 ? 'مطابق' : (s.cash_diff > 0 ? '+' : '−') + money(Math.abs(s.cash_diff))}</span></div>` : ''}
     <hr>
     <div style="text-align:center;margin-top:6px">توقيع المستلم: ................</div>
   </div>`;
@@ -1528,12 +1592,32 @@ async function settingsView() {
   const s = await run(() => api('settings'));
   if (!s) return;
   $('main').innerHTML = `
-    <div class="card" style="max-width:520px">
-      <h2>الإعدادات</h2>
+    <div class="grid cols-2" style="align-items:start">
+    <div class="card">
+      <h2>بيانات الصيدلية</h2>
+      <div class="muted small">دي اللي بتطبع في رأس كل فاتورة وإيصال، وفي آخر الفاتورة كمان.</div>
+      <label>اسم الصيدلية</label><input id="sname" maxlength="80" value="${esc(s.pharmacy_name)}">
+      <label>العنوان</label><input id="saddr" maxlength="160" value="${esc(s.pharmacy_address)}">
+      <label>التليفون</label><input id="sphone" maxlength="40" dir="ltr" value="${esc(s.pharmacy_phone)}">
+      <label>نص آخر الفاتورة</label><input id="sfoot" maxlength="200" value="${esc(s.receipt_footer)}">
+      <div class="row" style="margin-top:12px"><button class="b pri" id="sIdGo">حفظ البيانات</button></div>
+    </div>
+    <div class="card">
+      <h2>التنبيهات</h2>
       <label>تنبيه الصلاحية قبل (يوم)</label><input id="sed" type="number" min="1" max="730" value="${esc(s.near_expiry_days)}">
+      <label>تنبيه النواقص: كمية تكفي أقل من (يوم)</label><input id="slow" type="number" min="0" max="180" value="${esc(s.low_stock_days)}">
+      <div class="muted small" style="margin-top:6px">بنحسبها من اللي اتباع فعلاً في آخر 30 يوم. اكتب 0 لو مش عايز التنبيه ده. اقتراح الطلبية بيستخدم نفس الرقم.</div>
       <label>أقصى نسبة خصم للكاشير والصيدلي (%)</label><input id="sdisc" type="number" min="0" max="100" value="${esc(s.max_discount_pct)}">
       <div class="muted small" style="margin-top:6px">الكاشير ما ينفعش يخصم أكتر من كده، وما ينفعش يغيّر سعر الصنف عن السعر الرسمي. المدير يقدر يعدّي الحد، وبيتسجل في سجل التدقيق.</div>
-      <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ</button></div>
+      <div class="row" style="margin-top:12px"><button class="b pri" id="sGo">حفظ التنبيهات</button></div>
+    </div>
+    <div class="card">
+      <h2>الورديات</h2>
+      <label>تنبيه لو الوردية فضلت مفتوحة أكتر من (ساعة)</label><input id="shmax" type="number" min="1" max="48" value="${esc(s.shift_max_hours)}">
+      <label><input type="checkbox" id="shcash" ${s.shift_count_cash === '1' ? 'checked' : ''} style="width:auto"> عدّ النقدية في الدرج عند تقفيل الوردية</label>
+      <div class="muted small" style="margin-top:6px">المتوقع في الدرج تقديري: مبيعات الوردية ناقص اللي اتحط على حساب عميل. الفرق بينه وبين المعدود بيتسجل ويطبع في إيصال التقفيل.</div>
+      <div class="row" style="margin-top:12px"><button class="b pri" id="shGo">حفظ الورديات</button></div>
+    </div>
     </div>
     <div class="card" style="max-width:720px">
       <h2>النسخ الاحتياطي</h2>
@@ -1558,10 +1642,15 @@ async function settingsView() {
       <div class="row" style="margin-top:12px"><button class="b" id="impPrev">معاينة</button><button class="b pri" id="impGo">استيراد</button></div>
       <div id="impout" style="margin-top:10px"></div>
     </div>`;
-  $('sGo').onclick = () => run(async () => {
-    S.settings = await api('settings_save', { near_expiry_days: $('sed').value, max_discount_pct: $('sdisc').value });
+  const saveSettings = (payload) => run(async () => {
+    S.settings = await api('settings_save', payload);
     toast('تم الحفظ', 'ok');
   });
+  $('sIdGo').onclick = () => saveSettings({ pharmacy_name: $('sname').value, pharmacy_address: $('saddr').value,
+    pharmacy_phone: $('sphone').value, receipt_footer: $('sfoot').value });
+  $('sGo').onclick = () => saveSettings({ near_expiry_days: $('sed').value, low_stock_days: $('slow').value,
+    max_discount_pct: $('sdisc').value });
+  $('shGo').onclick = () => saveSettings({ shift_max_hours: $('shmax').value, shift_count_cash: $('shcash').checked ? 1 : 0 });
   const loadBackups = async () => {
     const r = await run(() => api('backups'));
     if (!r) return;

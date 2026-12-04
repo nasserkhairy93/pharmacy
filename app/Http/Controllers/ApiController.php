@@ -181,7 +181,7 @@ class ApiController extends Controller
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
             case 'alternatives': return ['rows' => $ph->alternatives($id(), $ph->seesCost($u))];
             case 'price_history': return ['rows' => $ph->priceHistory($id())];
-            case 'reorder': return ['rows' => $ph->reorderSuggest((int) ($b['days'] ?? 30), (int) ($b['cover'] ?? 14))];
+            case 'reorder': return ['rows' => $ph->reorderSuggest(isset($b['days']) ? (int) $b['days'] : null, isset($b['cover']) ? (int) $b['cover'] : null)];
             case 'count_sheet': return ['rows' => $ph->countSheet((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 300), $ph->seesCost($u))];
             case 'count_apply': return $ph->countApply($b, $u);
             case 'catalog_review': return $ph->derivePreview((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 200));
@@ -232,12 +232,12 @@ class ApiController extends Controller
             case 'recent_items': return ['rows' => $ph->recentItems((int) ($b['limit'] ?? 12))];
 
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
-            case 'shift_close': return $ph->shiftClose($u);
+            case 'shift_close': return $ph->shiftClose($u, $b);
 
             case 'alerts': return $ph->alerts(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null, $ph->seesCost($u));
             case 'daily': return $ph->daily($b['day'] ?? null, $ph->seesCost($u));
 
-            case 'users': return ['rows' => $ph->users()];
+            case 'users': return ['rows' => $ph->users(), 'perms' => Pharmacy::PERMS, 'roles' => Pharmacy::ROLES];
             case 'user_save': return $ph->userSave($b, $u);
             case 'change_password': return $ph->changePassword($u, (string) ($b['current'] ?? ''), (string) ($b['password'] ?? ''));
 
