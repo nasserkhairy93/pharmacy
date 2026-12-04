@@ -791,13 +791,16 @@ function doseText(l) {
 
 async function doseDlg(saleId, drugId, name) {
   const all = await api('dose_get', { sale_id: saleId });
-  const cur = (all.rows || []).find((x) => Number(x.drug_id) === Number(drugId)) || { dose: 'قرص', times: 3, timing: 'بعد الأكل', days: 0, note: '' };
-  const doses = ['نص قرص', 'قرص', 'قرصين', 'كبسولة', '5 مل', '10 مل', 'نقط', 'بخة', 'لبوس'];
+  const cur = (all.rows || []).find((x) => Number(x.drug_id) === Number(drugId)) || { dose: '', times: 3, timing: 'بعد الأكل', days: 0, note: '' };
+  // the units follow the drug's form: a syrup is measured in millilitres, a tablet in tablets
+  const opts = await api('dose_units', { drug_id: drugId }).catch(() => null);
+  const doses = (opts && opts.units && opts.units.length) ? opts.units : ['قرص', 'كبسولة', '5 مل', '10 مل'];
+  const curDose = doses.includes(cur.dose) ? cur.dose : ((opts && opts.default) || doses[0]);
   const timings = ['بعد الأكل', 'قبل الأكل', 'مع الأكل', 'على الريق', 'قبل النوم'];
   modal(`<h3 style="margin-top:0">إرشادات ${esc(name)}</h3>
-    <div class="muted small">دي اللي بتطبع على الملصق اللي بيلزق على العلبة، بالعربي.</div>
+    <div class="muted small">دي اللي بتطبع على الملصق اللي بيلزق على العلبة، بالعربي${opts && opts.form ? ' · الشكل الدوائي: ' + esc(formAr(opts.form)) : ''}.</div>
     <label>الجرعة في المرة</label>
-    <select id="dsDose">${doses.map((x) => `<option ${cur.dose === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <select id="dsDose">${doses.map((x) => `<option ${curDose === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <label>عدد المرات في اليوم</label>
     <select id="dsTimes">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(cur.times) === n ? 'selected' : ''}>${n}</option>`).join('')}</select>
     <label>إمتى</label>

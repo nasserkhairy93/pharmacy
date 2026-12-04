@@ -1858,6 +1858,45 @@ class Pharmacy
     // ----------------------------------------------------------- dose labels
 
     /** The Arabic instructions for one item on an invoice: what, how often, when, and for how long. */
+    /**
+     * The dose a form is measured in. A syrup is millilitres and a tablet is tablets, so the sticker
+     * never tells a patient to take "one tablet" of a bottle.
+     */
+    public function doseUnits(string $form): array
+    {
+        $map = [
+            'tab' => ['نص قرص', 'قرص', 'قرصين'],
+            'cap' => ['كبسولة', 'كبسولتين'],
+            'syrup' => ['2.5 مل', '5 مل', '10 مل', '15 مل'],
+            'susp' => ['2.5 مل', '5 مل', '10 مل', '15 مل'],
+            'sol' => ['2.5 مل', '5 مل', '10 مل'],
+            'drops' => ['نقطة', 'نقطتين', '5 مل'],
+            'inj' => ['أمبول', 'فيال'], 'amp' => ['أمبول'], 'vial' => ['فيال'],
+            'supp' => ['لبوسة', 'لبوستين'],
+            'cream' => ['طبقة رقيقة'], 'oint' => ['طبقة رقيقة'], 'gel' => ['طبقة رقيقة'], 'lotion' => ['دهان'],
+            'spray' => ['بخة', 'بختين'], 'inhaler' => ['بخة', 'بختين'],
+            'sachet' => ['كيس', 'كيسين'], 'powder' => ['كيس', 'كيسين'],
+            'mouthwash' => ['غرغرة'], 'shampoo' => ['استخدام خارجي'], 'soap' => ['استخدام خارجي'],
+            'patch' => ['لاصقة'],
+        ];
+        $key = strtolower(trim($form));
+
+        // a drug whose form is not recorded keeps every unit open, so an old label can still be edited
+        return $map[$key] ?? ['نص قرص', 'قرص', 'قرصين', 'كبسولة', 'كبسولتين', '2.5 مل', '5 مل', '10 مل',
+            '15 مل', 'نقطة', 'نقطتين', 'بخة', 'بختين', 'لبوسة', 'لبوستين', 'كيس', 'كيسين'];
+    }
+
+    /** What the sticker can say for this item, so the screen offers the right units. */
+    public function doseOptions(int $drugId): array
+    {
+        $d = $this->drug($drugId);
+        $form = (string) ($d['form'] ?? '');
+        $units = $this->doseUnits($form);
+
+        return ['drug_id' => (int) $d['id'], 'name_en' => $d['name_en'], 'form' => $form,
+            'units' => $units, 'default' => $units[1] ?? $units[0]];
+    }
+
     public function doseSave(array $b, array $me): array
     {
         $saleId = (int) ($b['sale_id'] ?? 0);
@@ -1868,6 +1907,11 @@ class Pharmacy
         if (!$sold) throw new PharmacyException('الصنف ده مش في الفاتورة', 422);
 
         $dose = mb_substr(trim((string) ($b['dose'] ?? '')), 0, 40);
+        $drug = $this->drug($drugId);
+        $allowed = $this->doseUnits((string) ($drug['form'] ?? ''));
+        if ($dose !== '' && !in_array($dose, $allowed, true)) {
+            throw new PharmacyException('الجرعة لازم تكون من: ' . implode(' / ', $allowed), 422);
+        }
         $times = (int) ($b['times'] ?? 0);
         if ($times < 0 || $times > 6) throw new PharmacyException('عدد المرات لازم يكون من 0 إلى 6', 422);
         $timing = mb_substr(trim((string) ($b['timing'] ?? '')), 0, 40);

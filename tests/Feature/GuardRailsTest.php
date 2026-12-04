@@ -60,6 +60,31 @@ class GuardRailsTest extends PharmacyBase
         $r->assertStatus(422);
     }
 
+    public function test_the_sticker_units_follow_the_drug_form(): void
+    {
+        $this->admin();
+        $tab = $this->drug('GUARD TAB 20 TABS', 1000);
+        $syrup = $this->drug('GUARD SYRUP 120 ML', 2000);
+        foreach ([[$tab, '500mg', 'tab'], [$syrup, '100mg/5ml', 'syrup']] as [$id, $strength, $form]) {
+            $this->api('drug_spec_save', ['id' => $id, 'strength' => $strength, 'form' => $form,
+                'route' => 'oral', 'release_type' => 'immediate', 'verified' => 1]);
+        }
+        $this->buy($tab, 5, '2028-06');
+        $this->buy($syrup, 5, '2028-06');
+        $sale = $this->sell([['drug_id' => $tab, 'qty' => 1], ['drug_id' => $syrup, 'qty' => 1]]);
+
+        $opts = $this->api('dose_units', ['drug_id' => $syrup]);
+        $this->assertContains('5 مل', $opts['units']);
+        $this->assertNotContains('قرص', $opts['units'], 'a bottle is not measured in tablets');
+
+        $ok = $this->api('dose_save', ['sale_id' => $sale['id'], 'drug_id' => $syrup, 'dose' => '5 مل', 'times' => 3]);
+        $this->assertSame('5 مل', $ok['rows'][0]['dose']);
+
+        $r = $this->postJson('/api/dose_save', ['sale_id' => $sale['id'], 'drug_id' => $syrup, 'dose' => 'قرص', 'times' => 3]);
+        $r->assertStatus(422);
+        $this->assertStringContainsString('الجرعة', (string) $r->json('error'));
+    }
+
     public function test_the_reasons_list_says_not_recorded_once(): void
     {
         $this->admin();

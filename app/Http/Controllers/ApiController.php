@@ -43,7 +43,7 @@ class ApiController extends Controller
         'report_owed' => 'reports',
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
-        'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
+        'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell', 'dose_units' => 'sell',
         'min_stock_save' => 'drugs_edit', 'drug_spec_save' => 'drugs_edit',
         'spec_review' => 'drugs_edit', 'spec_apply' => 'drugs_edit',
         'tax_invoice' => 'sell', 'sale_tax_save' => 'sell',
@@ -273,6 +273,7 @@ class ApiController extends Controller
             case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
             case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
             case 'min_stock_save': return $ph->minStockSave($b, $u);
+            case 'dose_units': return $ph->doseOptions((int) ($b['drug_id'] ?? 0));
             case 'tax_invoice': return $ph->taxInvoice((int) ($b['id'] ?? 0), $ph->seesCost($u),
                 array_key_exists('vat_pct', $b) && $b['vat_pct'] !== '' && $b['vat_pct'] !== null ? (int) $b['vat_pct'] : null);
             case 'sale_tax_save': return $ph->saleTaxSave($b, $u);
