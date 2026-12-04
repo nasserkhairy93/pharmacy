@@ -88,6 +88,27 @@ npm install
 php artisan native:build win x64        :: -> nativephp\electron\dist\Pharmacy-1.0.0-setup.exe
 ```
 
+A **portable** build (a folder, no installer) does finish: it is the same app, packaged with
+`electron-builder` and zipped. On a build machine where `native:build` keeps getting interrupted,
+these are the exact steps that work, run from `vendor/nativephp/desktop/resources/electron`:
+
+```sh
+# env the Laravel build command sets for electron-builder (tinker prints the values)
+export APP_PATH=$(pwd -P | sed 's#/vendor/nativephp/desktop/resources/electron##')
+export NATIVEPHP_BUILDING=true NATIVEPHP_APP_NAME=Pharmacy NATIVEPHP_APP_ID=com.pharmacy.desktop
+export NATIVEPHP_APP_VERSION=1.0.0 NATIVEPHP_APP_FILENAME=pharmacy NATIVEPHP_APP_AUTHOR="Keroles Monsef"
+export NATIVEPHP_UPDATER_ENABLED=false NATIVEPHP_NSIS_DELETE_APP_DATA=false
+export NATIVEPHP_DEEPLINK_SCHEME="" NATIVEPHP_UPDATER_CONFIG='{}'
+export NATIVEPHP_BUILD_PATH=<repo>/vendor/nativephp/desktop/resources/build
+export NATIVEPHP_PHP_BINARY_PATH=<repo>/nativephp/binaries/main NATIVEPHP_PHP_BINARY_VERSION=8.4
+node php.js --win --x64          # copies php.exe into resources/build/php
+node ./node_modules/electron-builder/cli.js -p never --win --config electron-builder.mjs --x64 -c.win.target=zip
+# -> <repo>/nativephp/electron/dist/Pharmacy-1.0.0-win.zip (~180 MB, about 90 seconds)
+```
+
+The NSIS target (`-c.win.target=nsis`, the default) needs roughly 2-3 minutes of uninterrupted
+compression for the same payload and did not complete here.
+
 What is verified and what is not (as of this commit):
 
 - Verified on Linux: `php artisan native:build win x64` cross-builds. It downloaded the Windows PHP
