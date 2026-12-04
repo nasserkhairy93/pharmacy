@@ -613,8 +613,10 @@ class Pharmacy
         $credit = !empty($b['credit']);
         $redeemPoints = max(0, (int) ($b['points_redeem'] ?? 0));
         if ($redeemPoints > 0 && !$cust) throw new PharmacyException('النقاط تحتاج عميل محدد', 422);
+        $allergies = mb_substr(trim((string) ($b['allergies'] ?? '')), 0, 120);
+        $pregnant = !empty($b['pregnant']);
 
-        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin) {
+        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin, $allergies, $pregnant) {
             $ref = $this->nextRef('S');
             DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
                 [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
@@ -711,6 +713,12 @@ class Pharmacy
             }
             if ($overrides) {
                 $this->audit((int) $me['id'], 'price_override', $ref . ' ' . implode(', ', $overrides));
+            }
+            // What the pharmacist was warned about before handing this over, kept for the record.
+            $rx = app(Interactions::class)->checkIds(array_keys($wanted), (string) ($allergies ?? ''), (bool) ($pregnant ?? false));
+            if ($rx['warnings']) {
+                $kinds = array_count_values(array_map(fn ($w) => $w['kind'] . ':' . $w['severity'], $rx['warnings']));
+                $this->audit((int) $me['id'], 'rx_warning', $ref . ' ' . implode(' ', array_map(fn ($k, $v) => $k . '=' . $v, array_keys($kinds), $kinds)));
             }
 
             return $this->saleGet($saleId, $mayChangePrice);

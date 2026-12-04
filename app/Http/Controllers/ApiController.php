@@ -6,6 +6,7 @@ use App\Services\Pharmacy;
 use App\Services\PharmacyException;
 use App\Services\FirstRun;
 use App\Services\StockImport;
+use App\Services\Interactions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -41,6 +42,7 @@ class ApiController extends Controller
         'supplier_save' => 'suppliers_edit', 'supplier_pay' => 'suppliers_edit', 'supplier_statement' => 'purchase',
         'report_owed' => 'reports',
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
+        'interaction_check' => 'sell',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -231,6 +233,7 @@ class ApiController extends Controller
             case 'hold_delete': return $ph->holdDelete($id(), $u);
             case 'recent_items': return ['rows' => $ph->recentItems((int) ($b['limit'] ?? 12))];
 
+            case 'interaction_check': return app(Interactions::class)->checkIds($b['drug_ids'] ?? [], (string) ($b['allergies'] ?? ''), !empty($b['pregnant']));
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
             case 'shift_close': return $ph->shiftClose($u, $b);
 

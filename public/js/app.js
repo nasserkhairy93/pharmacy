@@ -197,6 +197,7 @@ async function homeView() {
 async function sellView() {
   S.cart = S.cart || [];
   S.saleCustomer = null;
+  S.patient = S.patient || { pregnant: false, allergies: '' };
   $('main').innerHTML = `
     <div class="pos">
       <div class="card">
@@ -218,6 +219,11 @@ async function sellView() {
         <input id="cust" placeholder="اكتب اسم العميل أو تليفونه" autocomplete="off">
         <div id="custResults" class="results" style="margin-top:6px"></div>
         <div id="custPick" class="small" style="margin-top:6px"></div>
+        <div class="row" style="margin-top:8px;gap:10px;align-items:flex-end">
+          <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="preg" style="width:auto"> مريضة حامل</label>
+          <div style="flex:1 1 200px"><label>حساسية معروفة</label><input id="allergy" placeholder="مثال: بنسلين" autocomplete="off"></div>
+        </div>
+        <div id="rxwarn" style="margin-top:8px"></div>
         <div class="row" style="margin-top:8px;align-items:flex-end">
           <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="credit" style="width:auto"> بيع بالآجل</label>
           <span class="spacer"></span>
@@ -252,6 +258,14 @@ async function sellView() {
   $('unit').onchange = () => { S.unit = $('unit').value; };
   $('scanBtn').onclick = () => scanFlow((d) => { addToCart(d.id); return true; });
   $('saveSale').onclick = saveSale;
+  if ($('preg')) {
+    $('preg').checked = !!S.patient.pregnant;
+    $('preg').onchange = () => { S.patient.pregnant = $('preg').checked; checkInteractions(); };
+  }
+  if ($('allergy')) {
+    $('allergy').value = S.patient.allergies || '';
+    $('allergy').oninput = debounce(() => { S.patient.allergies = $('allergy').value.trim(); checkInteractions(); }, 300);
+  }
   const showCust = () => {
     const c = S.saleCustomer;
     $('custPick').innerHTML = c
@@ -332,6 +346,31 @@ async function addToCart(drugId) {
   $('q').value = ''; $('results').innerHTML = '';
   renderCart();
   $('q').focus();
+}
+
+/* Prescribing warnings for what is on the invoice right now: interactions, repeats, pregnancy, allergy. */
+let RXSEQ = 0;
+async function checkInteractions() {
+  const box = $('rxwarn');
+  if (!box) return;
+  const ids = S.cart.map((l) => l.drug_id);
+  if (!ids.length) { box.innerHTML = ''; return; }
+  const seq = ++RXSEQ;
+  let r = null;
+  try {
+    r = await api('interaction_check', { drug_ids: ids, allergies: (S.patient && S.patient.allergies) || '',
+      pregnant: S.patient && S.patient.pregnant ? 1 : 0 });
+  } catch (e) { return; }
+  if (!r || seq !== RXSEQ || !$('rxwarn')) return;
+  S.rxWarnings = r.warnings || [];
+  if (!r.warnings.length) { box.innerHTML = '<div class="muted small">مفيش تنبيهات على الأصناف اللي في الفاتورة.</div>'; return; }
+  const sev = { high: ['bad', 'خطر'], medium: ['warn', 'راجع'], low: ['', 'تنبيه'] };
+  box.innerHTML = `<div class="small" style="font-weight:700">تنبيهات قبل الصرف (${r.warnings.length})</div>` + r.warnings.map((w) => {
+    const pair = sev[w.severity] || ['', 'تنبيه'];
+    return `<div style="border:1px solid var(--line);border-radius:8px;padding:6px;margin-top:6px">
+      <span class="chip ${pair[0]}">${pair[1]}</span> <b>${esc(w.drugs.join(' + '))}</b>
+      <div class="small" style="margin-top:4px">${esc(w.message)}</div></div>`;
+  }).join('');
 }
 
 function cartQty(i, delta) {
@@ -459,6 +498,7 @@ function renderCart() {
     <div class="totals grand"><span>الصافي</span><span>${money(t.due)}</span></div>
     ${$('credit') && $('credit').checked ? '<div class="totals"><span class="chip bad">آجل</span><span>' + money(t.due) + '</span></div>' : ''}`;
   $('cartCount').textContent = S.cart.reduce((a, l) => a + l.qty, 0) + ' وحدة';
+  if ($('rxwarn')) checkInteractions();
 }
 
 async function saveSale() {
@@ -470,6 +510,8 @@ async function saveSale() {
     customer_id: S.saleCustomer ? S.saleCustomer.id : 0,
     credit: !!($('credit') && $('credit').checked),
     points_redeem: t.points,
+    allergies: (S.patient && S.patient.allergies) || '',
+    pregnant: S.patient && S.patient.pregnant ? 1 : 0,
   }));
   if (!sale) return;
   S.cart = [];
