@@ -106,6 +106,7 @@ const TABS = [
   ['count', 'الجرد', 'adjust'],
   ['alerts', 'التنبيهات', null],
   ['drugs', 'الأصناف', null],
+  ['barcode', 'الباركود', 'drugs_edit'],
   ['reports', 'التقارير', 'reports'],
   ['shift', 'الوردية', 'sell'],
   ['users', 'المستخدمين', 'users'],
@@ -135,7 +136,7 @@ function shell() {
 }
 
 function renderTab() {
-  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, alerts: alertsView,
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, alerts: alertsView,
     drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
   (map[S.tab] || homeView)();
 }
@@ -700,6 +701,152 @@ function printReorder(rows) {
     <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>اطلب</th></tr></thead><tbody>
       ${rows.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.suggest}</td></tr>`).join('')}
     </tbody></table></div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+/* ---------------------------------------------------------------- barcodes */
+
+let BC = { drug: null, csv: '' };
+
+async function barcodeView() {
+  BC = { drug: null, csv: '' };
+  $('main').innerHTML = `
+    <div class="card">
+      <h2>تسجيل باركود</h2>
+      <div class="muted small">امسح الباركود في الخانة الأولى (القارئ بيكتب ويدوس Enter لوحده)، وبعدين اختار الصنف من الخانة التانية، واضغط حفظ.</div>
+      <div class="inline" style="margin-top:10px">
+        <div style="flex:1 1 220px"><label>الباركود</label><input id="bcCode" placeholder="امسح أو اكتب الباركود" autocomplete="off"></div>
+        <div style="flex:2 1 320px"><label>الصنف</label><input id="bcName" placeholder="اكتب اسم الصنف" autocomplete="off"></div>
+      </div>
+      <div id="bcFound" class="small" style="margin-top:8px"></div>
+      <div id="bcResults" class="results" style="margin-top:8px"></div>
+      <div id="bcPick" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="b pri" id="bcSave">حفظ الباركود على الصنف</button>
+        <button class="b" id="bcInternal">باركود داخلي للصنف</button>
+        <button class="b" id="bcPrint">طباعة ليبل</button>
+      </div>
+      <div id="bcLabel" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h2>استيراد باركود من ملف الموزع</h2>
+      <div class="muted small">ملف CSV، كل سطر: الباركود، وبعده اسم الصنف أو رقمه. هنعرضلك اللي هيتطابق قبل أي حفظ.</div>
+      <input id="bcFile" type="file" accept=".csv,text/csv" style="margin-top:8px">
+      <div class="row" style="margin-top:8px"><button class="b" id="bcPrev">معاينة</button>
+        <button class="b pri" id="bcCommit" style="display:none">احفظ المطابق</button></div>
+      <div id="bcImport" style="margin-top:10px"></div>
+    </div>`;
+
+  const showPick = () => {
+    $('bcPick').innerHTML = BC.drug
+      ? `<span class="chip">الصنف: ${esc(BC.drug.name_en)}</span>`
+      : '<span class="muted small">لسه مختارتش صنف.</span>';
+  };
+  showPick();
+
+  const look = async () => {
+    const code = $('bcCode').value.trim();
+    if (!code) { $('bcFound').innerHTML = ''; return; }
+    const r = await run(() => api('barcode_lookup', { code }));
+    if (!r) return;
+    $('bcFound').innerHTML = r.found
+      ? `<span class="chip bad">الباركود ده متسجل على: ${esc(r.drug.name_en)}</span>`
+      : `<span class="chip ok">الباركود متاح — اختار الصنف وحفظ</span>`;
+  };
+  $('bcCode').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); look(); } };
+  $('bcCode').onblur = look;
+
+  $('bcName').oninput = debounce(async () => {
+    const q = $('bcName').value.trim();
+    if (q.length < 2) { $('bcResults').innerHTML = ''; return; }
+    const r = await run(() => api('drugs', { q, limit: 8 }));
+    if (!r) return;
+    $('bcResults').innerHTML = r.rows.length ? r.rows.map((d) => `
+      <div class="r" data-id="${d.id}" data-name="${esc(d.name_en)}">
+        <b>${esc(d.name_en)}</b> <span class="muted small">${esc(d.name_ar)}</span>
+        <span class="spacer"></span><span class="chip">${money(d.price)}</span>
+        <span class="muted small">${d.barcode ? esc(d.barcode) : 'مفيش باركود'}</span>
+      </div>`).join('') : '<div class="r muted">مفيش نتائج</div>';
+    Array.from(document.querySelectorAll('#bcResults .r')).forEach((el) => {
+      el.onclick = () => {
+        BC.drug = { id: Number(el.dataset.id), name_en: el.dataset.name };
+        $('bcName').value = BC.drug.name_en;
+        $('bcResults').innerHTML = '';
+        showPick();
+      };
+    });
+  }, 220);
+
+  $('bcSave').onclick = () => run(async () => {
+    if (!BC.drug) return toast('اختار الصنف الأول', 'warn');
+    const code = $('bcCode').value.trim();
+    if (!code) return toast('امسح أو اكتب الباركود', 'warn');
+    const r = await api('barcode_save', { drug_id: BC.drug.id, code });
+    toast('اتحفظ الباركود ' + r.code, 'ok');
+    $('bcCode').value = '';
+    $('bcFound').innerHTML = '';
+    look();
+  });
+
+  $('bcInternal').onclick = () => run(async () => {
+    if (!BC.drug) return toast('اختار الصنف الأول', 'warn');
+    const r = await api('barcode_internal', { drug_id: BC.drug.id });
+    $('bcCode').value = r.code;
+    toast(r.already ? 'الصنف عنده باركود بالفعل: ' + r.code : 'اتعمل باركود داخلي: ' + r.code, 'ok');
+  });
+
+  $('bcPrint').onclick = () => run(async () => {
+    if (!BC.drug) return toast('اختار الصنف الأول', 'warn');
+    const l = await api('barcode_label', { id: BC.drug.id });
+    printLabel(l);
+  });
+
+  $('bcFile').onchange = (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { BC.csv = String(rd.result || ''); toast('اتقري الملف، دوس معاينة', 'ok'); };
+    rd.readAsText(f);
+  };
+
+  const preview = async () => {
+    if (!BC.csv) return toast('اختار ملف CSV الأول', 'warn');
+    const r = await run(() => api('barcode_import_preview', { csv: BC.csv }));
+    if (!r) return;
+    const names = { ready: 'هيتحفظ', unmatched: 'مش لاقي الصنف', conflict: 'باركود متعارض', duplicate: 'مكرر في الملف' };
+    $('bcImport').innerHTML = `<div class="row"><span class="chip">${r.rows} سطر</span>
+        <span class="chip ok">هيتحفظ ${r.ready}</span><span class="chip bad">مش لاقي ${r.unmatched}</span>
+        <span class="chip warn">متعارض ${r.conflicts}</span></div>
+      ${r.sample.length ? `<table style="margin-top:8px"><thead><tr><th>الباركود</th><th>الصنف في الملف</th><th>الصنف عندنا</th><th>الحالة</th></tr></thead><tbody>
+        ${r.sample.map((x) => `<tr><td>${esc(x.code)}</td><td class="small">${esc(x.name)}</td>
+          <td class="small">${esc(x.drug || '—')}</td><td class="small">${names[x.status] || x.status}</td></tr>`).join('')}
+      </tbody></table>` : ''}`;
+    $('bcCommit').style.display = r.ready ? 'inline-block' : 'none';
+  };
+  $('bcPrev').onclick = preview;
+  $('bcCommit').onclick = () => run(async () => {
+    const r = await api('barcode_import_commit', { csv: BC.csv });
+    toast(`اتحفظ ${r.updated} باركود، واتخطى ${r.skipped}`, 'ok');
+    preview();
+  });
+}
+
+/* The label itself: 50mm wide, the price big, the bars drawn from the barcode. */
+function labelHtml(l) {
+  return `<div style="width:50mm;font-family:Tahoma;padding:1.5mm;text-align:center">
+    <div style="font-size:9px;font-weight:700;line-height:1.15">${esc(l.name_en)}</div>
+    ${l.name_ar ? `<div style="font-size:9px">${esc(l.name_ar)}</div>` : ''}
+    <div style="font-size:17px;font-weight:700;margin:1mm 0">${money(l.price)} ج.م</div>
+    <div style="width:100%">${l.svg.replace('<svg', '<svg style="width:100%;height:11mm"')}</div>
+    <div style="font-size:9px;letter-spacing:1px">${esc(l.code)}</div>
+  </div>`;
+}
+
+function printLabel(l) {
+  $('print').innerHTML = labelHtml(l);
+  const box = $('bcLabel');
+  if (box) box.innerHTML = `<div class="muted small">شكل الليبل قبل الطباعة (50 مم):</div>
+    <div style="display:inline-block;border:1px dashed #bbb;padding:4px;background:#fff;margin-top:6px">${labelHtml(l)}</div>`;
   setTimeout(() => window.print(), 80);
 }
 

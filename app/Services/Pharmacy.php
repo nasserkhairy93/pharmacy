@@ -778,6 +778,143 @@ class Pharmacy
         return $out;
     }
 
+    // -------------------------------------------------------------- barcodes
+
+    /** Put a barcode on an item. Only the barcode moves: price, cost and stock stay as they are. */
+    public function barcodeSave(array $b, array $me): array
+    {
+        $drugId = (int) ($b['drug_id'] ?? 0);
+        $drug = $this->drug($drugId);
+        $code = Barcode::sanitize((string) ($b['code'] ?? ''));
+        $other = DB::selectOne('SELECT id, name_en FROM drugs WHERE barcode=? AND id<>?', [$code, $drugId]);
+        if ($other) throw new PharmacyException('الباركود ده متسجل قبل كده على: ' . $other->name_en, 409);
+        DB::update('UPDATE drugs SET barcode=? WHERE id=?', [$code, $drugId]);
+        $this->audit((int) $me['id'], 'barcode', $drug['name_en'] . ' -> ' . $code);
+
+        return ['id' => $drugId, 'code' => $code, 'name_en' => $drug['name_en']];
+    }
+
+    /** An internal code for an item that has no barcode from the factory: P + the item number. */
+    public function barcodeInternal(array $b, array $me): array
+    {
+        $drugId = (int) ($b['drug_id'] ?? 0);
+        $drug = $this->drug($drugId);
+        if (!empty($drug['barcode'])) {
+            return ['id' => $drugId, 'code' => $drug['barcode'], 'name_en' => $drug['name_en'], 'already' => true];
+        }
+
+        return $this->barcodeSave(['drug_id' => $drugId, 'code' => 'P' . str_pad((string) $drugId, 6, '0', STR_PAD_LEFT)], $me);
+    }
+
+    /** Is this barcode free, or already on an item? */
+    public function barcodeLookup(string $code): array
+    {
+        $code = preg_replace('/\s+/', '', mb_strtoupper(trim($code)));
+        if ($code === '') return ['found' => false, 'code' => ''];
+        $r = DB::selectOne('SELECT id, name_en, name_ar, price_cents, barcode FROM drugs WHERE barcode=?', [$code]);
+        if (!$r) return ['found' => false, 'code' => $code];
+
+        return ['found' => true, 'code' => $code, 'drug' => ['id' => (int) $r->id, 'name_en' => $r->name_en,
+            'name_ar' => $r->name_ar, 'price' => (int) $r->price_cents]];
+    }
+
+    /** Everything the label needs: name, price, barcode and the bars themselves. */
+    public function barcodeLabel(int $drugId): array
+    {
+        $d = $this->drug($drugId);
+        if (empty($d['barcode'])) {
+            throw new PharmacyException('الصنف ده مالوش باركود. سجّل باركود الأول أو استخدم الباركود الداخلي.', 422);
+        }
+
+        return ['name_en' => $d['name_en'], 'name_ar' => $d['name_ar'], 'price' => $d['price'],
+            'code' => $d['barcode'], 'svg' => Barcode::code39($d['barcode'])];
+    }
+
+    /** Rows of a distributor file: "barcode,name" or "barcode,item id", one per line. */
+    private function barcodeFileRows(string $csv): array
+    {
+        if (strlen($csv) > 3000000) throw new PharmacyException('الملف كبير أوي (3 ميجا كحد أقصى)', 422);
+        $lines = preg_split('/\r\n|\r|\n/', trim($csv));
+        $out = [];
+        foreach ($lines as $i => $line) {
+            if (trim($line) === '') continue;
+            $parts = str_getcsv($line);
+            if (count($parts) < 2) continue;
+            $code = preg_replace('/\s+/', '', mb_strtoupper(trim($parts[0])));
+            $name = trim($parts[1]);
+            if ($code === '' || $name === '') continue;
+            if ($i === 0 && preg_match('/barcode|code|باركود/i', $parts[0])) continue;   // a header row
+            $out[] = ['line' => $i + 1, 'code' => $code, 'name' => $name];
+        }
+
+        return $out;
+    }
+
+    /** What the distributor file would do, without writing anything. */
+    public function barcodeImportPreview(string $csv): array
+    {
+        $rows = $this->barcodeFileRows($csv);
+        $ready = 0; $unmatched = 0; $conflicts = 0; $sample = [];
+        $seen = [];
+        foreach ($rows as $r) {
+            [$status, $drug, $drugName] = $this->barcodeRowStatus($r, $seen);
+            $seen[$r['code']] = true;
+            if ($status === 'ready') $ready++;
+            elseif ($status === 'unmatched') $unmatched++;
+            else $conflicts++;
+            if (count($sample) < 100) {
+                $sample[] = ['line' => $r['line'], 'code' => $r['code'], 'name' => $r['name'],
+                    'drug' => $drugName, 'status' => $status];
+            }
+        }
+
+        return ['rows' => count($rows), 'ready' => $ready, 'unmatched' => $unmatched,
+            'conflicts' => $conflicts, 'sample' => $sample];
+    }
+
+    /** Write the barcodes the file matched. Anything unclear is skipped and stays in the report. */
+    public function barcodeImportCommit(string $csv, array $me): array
+    {
+        $rows = $this->barcodeFileRows($csv);
+        $updated = 0;
+        $seen = [];
+        DB::transaction(function () use ($rows, &$updated, &$seen) {
+            foreach ($rows as $r) {
+                [$status, $drugId] = $this->barcodeRowStatus($r, $seen);
+                $seen[$r['code']] = true;
+                if ($status !== 'ready' || $drugId === null) continue;
+                DB::update('UPDATE drugs SET barcode=? WHERE id=?', [$r['code'], $drugId]);
+                $updated++;
+            }
+        });
+        if ($updated > 0) $this->audit((int) $me['id'], 'barcode_import', $updated . ' barcodes from a file');
+
+        return ['updated' => $updated, 'skipped' => count($rows) - $updated];
+    }
+
+    /** ready / unmatched / conflict / duplicate, plus the drug id when the row found one. */
+    private function barcodeRowStatus(array $r, array $seen): array
+    {
+        $drug = null;
+        if (ctype_digit($r['name'])) {
+            $drug = DB::selectOne('SELECT id, name_en, barcode FROM drugs WHERE id=?', [(int) $r['name']]);
+        }
+        if (!$drug) {
+            $drug = DB::selectOne('SELECT id, name_en, barcode FROM drugs WHERE UPPER(name_en)=?', [mb_strtoupper($r['name'])]);
+        }
+        if (!$drug) return ['unmatched', null, null];
+        $id = (int) $drug->id;
+        $name = $drug->name_en;
+        if (isset($seen[$r['code']])) return ['duplicate', $id, $name];
+        if (!preg_match('/^[0-9A-Z\-]{4,32}$/', $r['code'])) return ['conflict', $id, $name];
+        $other = DB::selectOne('SELECT id FROM drugs WHERE barcode=? AND id<>?', [$r['code'], $id]);
+        if ($other) return ['conflict', $id, $name];
+        $current = (string) ($drug->barcode ?? '');
+        if ($current !== '' && mb_strtoupper($current) !== $r['code']) return ['conflict', $id, $name];
+
+        return ['ready', $id, $name];
+    }
+
     /**
      * What the item names say about form, pack and strength, against what is stored. Read only:
      * the shop sees every change before any of it is written.

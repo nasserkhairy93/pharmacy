@@ -35,6 +35,8 @@ class ApiController extends Controller
         'alternatives' => null, 'price_history' => null, 'reorder' => null,
         'count_sheet' => 'adjust', 'count_apply' => 'adjust',
         'catalog_review' => 'drugs_edit', 'catalog_apply' => 'drugs_edit',
+        'barcode_lookup' => null, 'barcode_label' => null, 'barcode_save' => 'drugs_edit',
+        'barcode_internal' => 'drugs_edit', 'barcode_import_preview' => 'drugs_edit', 'barcode_import_commit' => 'drugs_edit',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -180,6 +182,12 @@ class ApiController extends Controller
             case 'count_apply': return $ph->countApply($b, $u);
             case 'catalog_review': return $ph->derivePreview((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 200));
             case 'catalog_apply': return $ph->deriveApply($u);
+            case 'barcode_lookup': return $ph->barcodeLookup((string) ($b['code'] ?? ''));
+            case 'barcode_label': return $ph->barcodeLabel($id());
+            case 'barcode_save': return $ph->barcodeSave($b, $u);
+            case 'barcode_internal': return $ph->barcodeInternal($b, $u);
+            case 'barcode_import_preview': return $ph->barcodeImportPreview((string) ($b['csv'] ?? ''));
+            case 'barcode_import_commit': return $ph->barcodeImportCommit((string) ($b['csv'] ?? ''), $u);
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 
