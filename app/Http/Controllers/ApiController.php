@@ -44,6 +44,7 @@ class ApiController extends Controller
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
         'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
+        'min_stock_save' => 'drugs_edit',
         'destroy_candidates' => 'adjust', 'destroy_save' => 'adjust', 'destroy_list' => 'adjust', 'destroy_get' => 'adjust',
     ];
 
@@ -210,7 +211,8 @@ class ApiController extends Controller
             case 'drug_barcode': return $ph->drugByBarcode((string) ($b['code'] ?? ''));
             case 'alternatives': return ['rows' => $ph->alternatives($id(), $ph->seesCost($u))];
             case 'price_history': return ['rows' => $ph->priceHistory($id())];
-            case 'reorder': return ['rows' => $ph->reorderSuggest(isset($b['days']) ? (int) $b['days'] : null, isset($b['cover']) ? (int) $b['cover'] : null)];
+            case 'reorder': return $ph->reorderSuggest(isset($b['days']) && $b['days'] !== '' ? (int) $b['days'] : null,
+                isset($b['cover']) && $b['cover'] !== '' ? (int) $b['cover'] : null, $ph->seesCost($u));
             case 'count_sheet': return ['rows' => $ph->countSheet((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 300), $ph->seesCost($u))];
             case 'count_apply': return $ph->countApply($b, $u);
             case 'catalog_review': return $ph->derivePreview((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 200));
@@ -265,6 +267,7 @@ class ApiController extends Controller
             case 'dose_save': return $ph->doseSave($b, $u);
             case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
             case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
+            case 'min_stock_save': return $ph->minStockSave($b, $u);
             case 'destroy_candidates': return ['rows' => $ph->destroyCandidates()];
             case 'destroy_save': return $ph->destroySave($b, $u);
             case 'destroy_list': return ['rows' => $ph->destroyList((int) ($b['limit'] ?? 50))];

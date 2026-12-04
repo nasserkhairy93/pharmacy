@@ -955,13 +955,15 @@ async function stockView() {
     const r = await run(() => api('stock', { q: $('stq').value.trim(), limit: 200 }));
     if (!r) return;
     const withCost = !!(r.rows[0] && 'cost_value' in r.rows[0]);
-    $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th>أقرب صلاحية</th>${withCost ? '<th class="num">قيمة التكلفة</th>' : ''}<th></th></tr></thead><tbody>
+    $('strows').innerHTML = r.rows.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th class="num">الحد الأدنى</th><th>أقرب صلاحية</th>${withCost ? '<th class="num">قيمة التكلفة</th>' : ''}<th></th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td>
         <td class="num">${x.qty}${x.low ? ' <span class="chip warn">ناقص</span>' : ''}</td>
+        <td class="num">${can('drugs_edit') ? `<input class="msk" data-drug="${x.drug.id}" type="number" min="0" max="100000" value="${x.drug.min_stock}" style="max-width:80px">` : x.drug.min_stock}</td>
         <td>${esc(num(x.next_expiry))}${x.expired ? ' <span class="chip bad">منتهي</span>' : (x.expired_or_near ? ' <span class="chip warn">قريب منتهي</span>' : '')}</td>
         ${withCost ? `<td class="num">${money(x.cost_value)}</td>` : ''}
         <td><button class="sm" onclick="drugStock(${x.drug.id})">تفاصيل</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="muted">المخزون فاضي. سجّل فاتورة شراء.</div>';
+    bindMinStock(load);
   };
   $('stq').oninput = debounce(load, 250);
   load();
@@ -1000,6 +1002,17 @@ function drugMeta(d) {
   return bits.length ? `<br><small class="muted">${bits.map(esc).join(' · ')}</small>` : '';
 }
 
+/* The lowest shelf level, set from the row itself. Below it the item shows up as short. */
+function bindMinStock(after) {
+  document.querySelectorAll('.msk').forEach((el) => {
+    el.onchange = () => run(async () => {
+      const r = await api('min_stock_save', { drug_id: Number(el.dataset.drug), min_stock: Number(el.value) });
+      toast(r.old === r.min_stock ? 'الحد الأدنى زي ما هو' : 'الحد الأدنى بقى ' + r.min_stock, 'ok');
+      if (after) after();
+    });
+  });
+}
+
 function adjustDlg(batchId, current) {
   modal(`<h3 style="margin-top:0">تسوية جرد</h3>
     <div class="muted small">الرصيد الحالي: ${current}</div>
@@ -1018,21 +1031,42 @@ async function alertsView() {
   await renderAlerts();
   const ord = await run(() => api('reorder'));
   if (ord) {
-    $('main').insertAdjacentHTML('beforeend', reorderCard(ord.rows));
+    $('main').insertAdjacentHTML('beforeend', reorderCard(ord.rows, ord));
     const btn = $('ordPrint');
-    if (btn) btn.onclick = () => printReorder(ord.rows);
+    if (btn) btn.onclick = () => printReorder(pickedOrder(), ord);
+    bindMinStock(alertsView);
   }
 }
 
-function printReorder(rows) {
-  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:12px;padding:2mm">
+function printReorder(rows, meta) {
+  const groups = {};
+  rows.forEach((x) => { const k = x.supplier || 'من غير مورد محدد'; (groups[k] = groups[k] || []).push(x); });
+  const withCost = rows.length > 0 && 'cost' in rows[0];
+  const total = rows.reduce((n, x) => n + (x.est_cost || 0), 0);
+  const block = (name, list) => `<h3 style="margin:10px 0 4px">المورد: ${esc(name)}</h3>
+    <table style="width:100%;font-size:12px" border="1" cellspacing="0" cellpadding="4">
+      <thead><tr><th>م</th><th>الصنف</th><th>الكمية</th>${withCost ? '<th>سعر التكلفة (تقديري)</th><th>الإجمالي</th>' : ''}</tr></thead><tbody>
+      ${list.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name_en)}${x.name_ar ? `<br><small>${esc(x.name_ar)}</small>` : ''}</td>
+        <td>${x.suggest}</td>${withCost ? `<td>${money(x.cost || 0)}</td><td>${money(x.est_cost || 0)}</td>` : ''}</tr>`).join('')}
+    </tbody></table>`;
+  $('print').innerHTML = `<div style="width:190mm;font-family:Tahoma;font-size:12px">
     ${printHead()}
-    <div style="text-align:center">اقتراح طلبية · ${new Date().toISOString().slice(0, 10)}</div>
-    <hr>
-    <table style="width:100%;font-size:11px"><thead><tr><th>الصنف</th><th>اطلب</th></tr></thead><tbody>
-      ${rows.map((x) => `<tr><td>${esc(x.name_en)}</td><td>${x.suggest}</td></tr>`).join('')}
-    </tbody></table></div>`;
-  doPrint(80);
+    <div style="text-align:center;font-size:16px;font-weight:700;margin:6px 0">طلب شراء</div>
+    <div style="text-align:center">${esc(arDate(new Date().toISOString().slice(0, 10)))} · ${rows.length} صنف</div>
+    ${Object.entries(groups).map(([name, list]) => block(name, list)).join('')}
+    ${withCost ? `<div style="margin-top:8px;text-align:left;font-weight:700">إجمالي تقديري: ${money(total)} ج.م</div>` : ''}
+    <div style="margin-top:6px;font-size:11px">الكميات مقترحة من مبيعات آخر ${(meta && meta.window_days) || 30} يوم على أساس تغطية ${(meta && meta.cover_days) || 14} يوم.
+      ${withCost ? 'سعر التكلفة من آخر فاتورة شراء، والرقم تقديري لحد ما تيجي الفاتورة الفعلية.' : ''}</div>
+    <table style="width:100%;font-size:12px;margin-top:22px"><tr>
+      <td style="text-align:center;padding-top:16px">توقيع الصيدلي<br><br>_______________</td>
+      <td style="text-align:center;padding-top:16px">استلم المورد<br><br>_______________</td></tr></table>
+  </div>`;
+  doPrint();
+}
+
+/* Only the rows still ticked go on the paper, so a big suggestion can be ordered in pieces. */
+function pickedOrder() {
+  return Array.from(document.querySelectorAll('.ordc')).filter((x) => x.checked).map((x) => JSON.parse(x.dataset.row));
 }
 
 /* ---------------------------------------------------------------- barcodes */
@@ -1614,14 +1648,26 @@ function printCount(rows) {
 }
 
 /* What to order: short items, with a quantity built from the last 30 days of sales. */
-function reorderCard(rows) {
+function reorderCard(rows, meta) {
   if (!rows.length) return '';
+  const withCost = 'cost' in rows[0];
+  const total = rows.reduce((n, x) => n + (x.est_cost || 0), 0);
+  const cover = (meta && meta.cover_days) || 14;
+  const window = (meta && meta.window_days) || 30;
   return `<div class="card"><div class="row"><h2 style="margin:0">اقتراح الطلبية <span class="chip warn">${rows.length}</span></h2>
-      <span class="spacer"></span><button class="b" id="ordPrint">طباعة</button></div>
-    <div class="muted small">الكمية المقترحة = مبيعات آخر 30 يوم على أساس تغطية 14 يوم + الحد الأدنى − الموجود.</div>
-    <table style="margin-top:10px"><thead><tr><th>الصنف</th><th class="num">الموجود</th><th class="num">الحد الأدنى</th><th class="num">اتباع 30 يوم</th><th class="num">اطلب</th></tr></thead><tbody>
-    ${rows.slice(0, 60).map((x) => `<tr><td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
-      <td class="num">${x.qty}</td><td class="num">${x.min_stock}</td><td class="num">${x.sold}</td><td class="num"><b>${x.suggest}</b></td></tr>`).join('')}
+      <span class="spacer"></span>
+      ${withCost ? `<span class="chip">تكلفة تقديرية ${money(total)} ج.م</span>` : ''}
+      <button class="b pri" id="ordPrint">طباعة طلب الشراء</button></div>
+    <div class="muted small">الكمية المقترحة = مبيعات آخر ${window} يوم على أساس تغطية ${cover} يوم + الحد الأدنى − الموجود.
+      علّم على اللي عايز تطلبه فعلًا، والطباعة بتطلع طلب شراء مجمّع بالمورد.</div>
+    <table style="margin-top:10px"><thead><tr><th></th><th>الصنف</th><th>المورد</th><th class="num">الموجود</th><th class="num">الحد الأدنى</th>
+      <th class="num">اتباع ${window} يوم</th><th class="num">اطلب</th>${withCost ? '<th class="num">تكلفة تقديرية</th>' : ''}</tr></thead><tbody>
+    ${rows.slice(0, 60).map((x) => `<tr>
+      <td><input type="checkbox" class="ordc" data-row="${esc(JSON.stringify(x))}" checked></td>
+      <td>${esc(x.name_en)}<br><small class="muted">${esc(x.name_ar || '')}</small></td>
+      <td>${esc(x.supplier || '—')}</td>
+      <td class="num">${x.qty}</td><td class="num">${x.min_stock}</td><td class="num">${x.sold}</td>
+      <td class="num"><b>${x.suggest}</b></td>${withCost ? `<td class="num">${money(x.est_cost || 0)}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>`;
 }
 
@@ -1638,7 +1684,8 @@ async function renderAlerts() {
     <div class="card"><h2>قريب ينتهي (${a.days} يوم) <span class="chip warn">${a.near_expiry.length}</span></h2>${rows(a.near_expiry)}</div>
     <div class="card"><h2>أصناف ناقصة <span class="chip warn">${a.low_stock.length}</span></h2>
       ${a.low_stock.length ? `<table><thead><tr><th>الصنف</th><th class="num">الرصيد</th><th class="num">الحد الأدنى</th></tr></thead><tbody>
-        ${a.low_stock.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td><td class="num">${x.qty}</td><td class="num">${x.drug.min_stock}</td></tr>`).join('')}
+        ${a.low_stock.map((x) => `<tr><td>${esc(x.drug.name_en)}<br><small class="muted">${esc(x.drug.name_ar)}</small></td><td class="num">${x.qty}</td>
+          <td class="num">${can('drugs_edit') ? `<input class="msk" data-drug="${x.drug.id}" type="number" min="0" max="100000" value="${x.drug.min_stock}" style="max-width:80px">` : x.drug.min_stock}</td></tr>`).join('')}
       </tbody></table>` : '<div class="muted">لا يوجد</div>'}
     </div>
     ${a.cover_days ? `<div class="card"><h2>هيخلص خلال ${a.cover_days} يوم <span class="chip warn">${a.low_cover.length}</span></h2>

@@ -913,17 +913,23 @@ class Pharmacy
      * ahead. A drug with no batch and no movement has never been stocked here (the catalog is
      * 25,000 items), so it is not something to order.
      */
-    public function reorderSuggest(?int $days = null, ?int $coverDays = null): array
+    public function reorderSuggest(?int $days = null, ?int $coverDays = null, bool $withCost = true): array
     {
         $days = max(1, min($days ?? 30, 365));
         $setting = (int) ($this->settings()['low_stock_days'] ?? 14);
         $coverDays = max(1, min($coverDays ?? ($setting > 0 ? $setting : 14), 120));
-        $since = date('Y-m-d', strtotime(self::today() . ' -' . $days . ' days')) . ' 00:00:00';
+        [$since] = self::dayBounds(date('Y-m-d', strtotime(self::today() . ' -' . $days . ' days')));
         $rows = DB::select("SELECT * FROM (
                 SELECT d.id, d.name_en, d.name_ar, d.min_stock, d.price_cents,
                        COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty,
                        COALESCE((SELECT SUM(-m.qty) FROM stock_movements m
                                  WHERE m.drug_id=d.id AND m.type='sale' AND m.at >= ?),0) sold,
+                       (SELECT s.name FROM stock_movements m JOIN purchases p ON p.id=m.purchase_id
+                          LEFT JOIN suppliers s ON s.id=p.supplier_id
+                         WHERE m.drug_id=d.id AND m.type='purchase' AND m.purchase_id IS NOT NULL
+                         ORDER BY m.id DESC LIMIT 1) supplier,
+                       (SELECT m.unit_cost_cents FROM stock_movements m
+                         WHERE m.drug_id=d.id AND m.type='purchase' ORDER BY m.id DESC LIMIT 1) cost,
                        (CASE WHEN EXISTS(SELECT 1 FROM batches cb WHERE cb.drug_id=d.id)
                               OR EXISTS(SELECT 1 FROM stock_movements cm WHERE cm.drug_id=d.id)
                              THEN 1 ELSE 0 END) carried
@@ -935,13 +941,33 @@ class Pharmacy
             $perDay = (int) $r->sold / $days;
             $need = (int) ceil($perDay * $coverDays) + (int) $r->min_stock - (int) $r->qty;
             if ($need <= 0) continue;   // enough on the shelf for the next two weeks
-            $out[] = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
+            $cost = (int) ($r->cost ?? 0);
+            $row = ['id' => (int) $r->id, 'name_en' => $r->name_en, 'name_ar' => $r->name_ar,
                 'qty' => (int) $r->qty, 'min_stock' => (int) $r->min_stock, 'sold' => (int) $r->sold,
                 'per_day' => round($perDay, 1), 'suggest' => $need, 'price' => (int) $r->price_cents,
-                'value' => $need * (int) $r->price_cents];
+                'value' => $need * (int) $r->price_cents, 'supplier' => (string) ($r->supplier ?? '')];
+            if ($withCost) {
+                $row['cost'] = $cost;
+                $row['est_cost'] = $need * $cost;
+            }
+            $out[] = $row;
         }
 
-        return $out;
+        return ['rows' => $out, 'cover_days' => $coverDays, 'window_days' => $days];
+    }
+
+    /** The lowest shelf level before the item counts as short; the pharmacist sets it per item. */
+    public function minStockSave(array $b, array $me): array
+    {
+        $drugId = (int) ($b['drug_id'] ?? 0);
+        $min = (int) ($b['min_stock'] ?? -1);
+        if ($min < 0 || $min > 100000) throw new PharmacyException('الحد الأدنى لازم يكون من 0 إلى 100000', 422);
+        $d = DB::selectOne('SELECT id, name_en, min_stock FROM drugs WHERE id=?', [$drugId]);
+        if (!$d) throw new PharmacyException('الصنف مش موجود', 404);
+        DB::update('UPDATE drugs SET min_stock=? WHERE id=?', [$min, $drugId]);
+        $this->audit((int) $me['id'], 'min_stock', $drugId . ' ' . $d->min_stock . ' -> ' . $min);
+
+        return ['drug_id' => $drugId, 'min_stock' => $min, 'old' => (int) $d->min_stock];
     }
 
     // ------------------------------------------------------------- suppliers
