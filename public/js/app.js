@@ -253,6 +253,7 @@ async function sellView() {
         <b>${esc(d.name_en)}</b>
         <span class="muted small">${esc(d.name_ar)}</span>
         <span class="spacer"></span>
+        ${Number(d.controlled) === 1 ? '<span class="chip bad">رقابة</span> ' : ''}
         <span class="chip">${money(d.price)}</span>
       </div>`).join('') : `<div class="r muted">مفيش نتائج</div>`;
   }, 220);
@@ -350,13 +351,17 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 async function addToCart(drugId) {
   const d = await run(() => api('drug_get', { id: drugId }));
   if (!d) return;
+  if (Number(d.controlled) === 1 && S.user.role === 'cashier') {
+    toast('الصنف ده دواء خاضع للرقابة: بيتباع من الصيدلي بس', 'bad');
+    return;
+  }
   const spb = Number(d.strips_per_box) || 1;
   const byStrip = S.unit === 's' && spb > 1;
   const price = byStrip ? Math.round(d.price / spb) : d.price;
   const line = S.cart.find((l) => l.drug_id === d.id && l.price === price);
   if (line) line.qty++;
   else S.cart.push({ drug_id: d.id, name: d.name_en, name_ar: d.name_ar, qty: 1, price,
-    spb, unit: byStrip ? 'شريط' : (spb > 1 ? 'علبة' : '') });
+    spb, controlled: Number(d.controlled) === 1, unit: byStrip ? 'شريط' : (spb > 1 ? 'علبة' : '') });
   if (S.unit === 's' && spb <= 1) toast('الصنف ده بيتحسب علبة (مفيش شرائط مسجلة)', 'warn');
   $('q').value = ''; $('results').innerHTML = '';
   renderCart();
@@ -495,7 +500,7 @@ function renderCart() {
   if (!S.cart.length) { box.innerHTML = `<div class="muted" style="padding:12px 0">الفاتورة فاضية</div>`; $('totals').innerHTML = ''; $('cartCount').textContent = ''; return; }
   box.innerHTML = `<table class="cart"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
     ${S.cart.map((l, i) => `<tr>
-      <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
+      <td>${esc(l.name)}${l.name_ar ? `<br><small class="muted">${esc(l.name_ar)}</small>` : ''}${l.controlled ? ' <small class="chip bad">رقابة</small>' : ''}${l.unit ? `<br><small class="chip">${esc(l.unit)}${l.unit === 'علبة' && l.spb > 1 ? ' · ' + l.spb + ' شريط' : ''}</small>` : ''}</td>
       <td class="qty"><button class="sm" onclick="cartQty(${i},-1)">−</button>
         <input style="width:52px;padding:2px;text-align:center" type="number" min="1" step="1" value="${l.qty}" onchange="cartSetQty(${i},this.value)">
         <button class="sm" onclick="cartQty(${i},1)">+</button></td>
@@ -2000,12 +2005,14 @@ async function drugForm(id) {
     <div class="inline"><div><label>سعر البيع</label><input id="dp" type="number" step="0.01" value="${money(d.price)}"></div>
       <div><label>الحد الأدنى</label><input id="dms" type="number" value="${d.min_stock}"></div>
       <div><label>شرائط في العلبة</label><input id="dsp" type="number" value="${d.strips_per_box ?? ''}"></div></div>
+    <label style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="dctl" style="width:auto" ${Number(d.controlled) === 1 ? 'checked' : ''}>
+      دواء خاضع للرقابة (مخدر) — بيتباع من الصيدلي بس وكل بيعة بتتسجل</label>
     <div class="row" style="margin-top:12px"><button class="b pri" id="dGo">حفظ</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
   $('dGo').onclick = () => run(async () => {
     await api('drug_save', {
       id: id || 0, name_en: $('dn1').value, name_ar: $('dn2').value, active_ingredient: $('dai').value,
       manufacturer: $('dm').value, barcode: $('dbc').value, price: $('dp').value, min_stock: $('dms').value,
-      strips_per_box: $('dsp').value,
+      strips_per_box: $('dsp').value, controlled: $('dctl') && $('dctl').checked ? 1 : 0,
     });
     closeModal(); toast('تم الحفظ', 'ok'); drugsView();
   });

@@ -432,6 +432,7 @@ class Pharmacy
             'route' => $r->route ?? null, 'release_type' => $r->release_type ?? null,
             'spec_verified' => ($r->spec_verified_at ?? null) !== null,
             'spec_verified_at' => $r->spec_verified_at ?? null,
+            'controlled' => (int) ($r->controlled ?? 0),
             'active' => (int) $r->active];
     }
 
@@ -582,7 +583,7 @@ class Pharmacy
             $out['basis'] = 'source_not_verified';
         }
 
-        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.manufacturer, d.price_cents, d.strips_per_box,
+        $rows = DB::select("SELECT d.id, d.name_en, d.name_ar, d.manufacturer, d.price_cents, d.strips_per_box, d.controlled,
                                    d.strength, d.dosage_form, d.route, d.release_type, d.spec_verified_at,
                                    COALESCE((SELECT SUM(b.qty_on_hand) FROM batches b WHERE b.drug_id=d.id),0) qty
                             FROM drugs d
@@ -667,6 +668,7 @@ class Pharmacy
         $minStock = max(0, (int) ($b['min_stock'] ?? 5));
         $spb = $b['strips_per_box'] ?? null;
         $spb = ($spb === null || $spb === '') ? null : max(1, (int) $spb);
+        $controlled = !empty($b['controlled']) ? 1 : 0;
         if ($price < 0) throw new PharmacyException('السعر ما ينفعش يكون بالسالب', 422);
 
         if ($barcode !== null) {
@@ -680,8 +682,11 @@ class Pharmacy
         $skel = Arabic::skeletonKey($nameEn, $nameAr, $ingredient, $manufacturer);
         if ($id) {
             $before = $this->drug($id);
-            DB::update('UPDATE drugs SET name_en=?, name_ar=?, active_ingredient=?, manufacturer=?, barcode=?, price_cents=?, min_stock=?, strips_per_box=?, search_key=?, skeleton=? WHERE id=?',
-                [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel, $id]);
+            DB::update('UPDATE drugs SET name_en=?, name_ar=?, active_ingredient=?, manufacturer=?, barcode=?, price_cents=?, min_stock=?, strips_per_box=?, controlled=?, search_key=?, skeleton=? WHERE id=?',
+                [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $controlled, $key, $skel, $id]);
+            if ((int) ($before['controlled'] ?? 0) !== $controlled) {
+                $this->audit((int) $me['id'], 'drug_controlled', $nameEn . ' ' . ($controlled ? 'marked controlled' : 'cleared'));
+            }
             if ((int) $before['price'] !== $price) {
                 $this->recordPrice($id, $price, $me, 'تعديل يدوي');
                 $this->audit((int) $me['id'], 'price_change', sprintf('%s %s -> %s', $nameEn,
@@ -692,11 +697,12 @@ class Pharmacy
 
             return ['id' => $id];
         }
-        DB::insert('INSERT INTO drugs(name_en,name_ar,active_ingredient,manufacturer,barcode,price_cents,min_stock,strips_per_box,active,search_key,skeleton) VALUES(?,?,?,?,?,?,?,?,1,?,?)',
-            [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $key, $skel]);
+        DB::insert('INSERT INTO drugs(name_en,name_ar,active_ingredient,manufacturer,barcode,price_cents,min_stock,strips_per_box,controlled,active,search_key,skeleton) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)',
+            [$nameEn, $nameAr, $ingredient, $manufacturer, $barcode, $price, $minStock, $spb, $controlled, $key, $skel]);
         $newId = (int) DB::getPdo()->lastInsertId();
         $this->recordPrice($newId, $price, $me, 'سعر أول مرة');
         $this->audit((int) $me['id'], 'drug_add', $nameEn);
+        if ($controlled) $this->audit((int) $me['id'], 'drug_controlled', $nameEn . ' marked controlled');
 
         return ['id' => $newId];
     }
@@ -922,6 +928,7 @@ class Pharmacy
             $gross = 0;
             $net = 0;
             $overrides = [];
+            $controlledLines = [];
             $keep = 10000 - $discountBp;   // per-unit price is discounted, totals are the sum of line amounts
             foreach ($lines as $idx => $ln) {
                 $drug = $this->drug((int) ($ln['drug_id'] ?? 0));
@@ -929,6 +936,12 @@ class Pharmacy
                 $packQty = $lineMeta[$idx]['pack'];
                 $stockQty = $lineMeta[$idx]['stock_qty'];
                 $unitLabel = $packQty > 1 ? 'علبة' : ((int) ($drug['strips_per_box'] ?? 0) > 1 ? 'شريط' : '');
+                // a controlled drug is handed over by the pharmacist, never by the cashier
+                $isControlled = (int) ($drug['controlled'] ?? 0) === 1;
+                if ($isControlled && !in_array((string) ($me['role'] ?? ''), ['pharmacist', 'admin'], true)) {
+                    throw new PharmacyException('الصنف ' . $drug['name_en'] . ' دواء خاضع للرقابة: بيتباع من الصيدلي بس', 422);
+                }
+                if ($isControlled) $controlledLines[] = $drug['name_en'] . ' x' . $qty . ($unitLabel !== '' ? ' ' . $unitLabel : '');
                 $official = $this->officialPrices($drug);
                 // a box line is priced as a box, a strip line as a strip
                 $wantPrice = $packQty > 1 ? $official[0] : (count($official) > 1 ? $official[1] : $official[0]);
@@ -1017,6 +1030,10 @@ class Pharmacy
                 }
             }
             $this->audit((int) $me['id'], 'sale', $ref . ' ' . $net / 100);
+            // every controlled sale is written down, with the invoice it went out on
+            if ($controlledLines) {
+                $this->audit((int) $me['id'], 'controlled_sale', $ref . ' ' . implode(' · ', $controlledLines));
+            }
             if ($discountBp > $capBp) {
                 $this->audit((int) $me['id'], 'discount_override', $ref . ' ' . self::pct($discountBp) . '% over cap');
             }
