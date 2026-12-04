@@ -770,7 +770,8 @@ class Pharmacy
             'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
             'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
             'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
-            'prescriptions' => $this->prescriptionGet((int) $s->id)['rows']];
+            'prescriptions' => $this->prescriptionGet((int) $s->id)['rows'],
+            'labels' => $this->doseLabels((int) $s->id)['rows']];
     }
 
     /** Park the invoice in front of you so the next customer can be served. */
@@ -1469,6 +1470,66 @@ class Pharmacy
             [self::now(), $type, $drugId, $batchId, $qty, $unitPrice, $unitCost, $ref, $party, mb_substr($note, 0, 255), $purchaseId, $saleId, $returnsId, $userId]);
 
         return (int) DB::getPdo()->lastInsertId();
+    }
+
+    // ----------------------------------------------------------- dose labels
+
+    /** The Arabic instructions for one item on an invoice: what, how often, when, and for how long. */
+    public function doseSave(array $b, array $me): array
+    {
+        $saleId = (int) ($b['sale_id'] ?? 0);
+        $drugId = (int) ($b['drug_id'] ?? 0);
+        $sale = DB::selectOne('SELECT id, ref FROM sales WHERE id=?', [$saleId]);
+        if (!$sale) throw new PharmacyException('الفاتورة مش موجودة', 404);
+        $sold = DB::selectOne("SELECT id FROM stock_movements WHERE sale_id=? AND drug_id=? LIMIT 1", [$saleId, $drugId]);
+        if (!$sold) throw new PharmacyException('الصنف ده مش في الفاتورة', 422);
+
+        $dose = mb_substr(trim((string) ($b['dose'] ?? '')), 0, 40);
+        $times = (int) ($b['times'] ?? 0);
+        if ($times < 0 || $times > 6) throw new PharmacyException('عدد المرات لازم يكون من 0 إلى 6', 422);
+        $timing = mb_substr(trim((string) ($b['timing'] ?? '')), 0, 40);
+        $days = (int) ($b['days'] ?? 0);
+        if ($days < 0 || $days > 365) throw new PharmacyException('عدد الأيام لازم يكون من 0 إلى 365', 422);
+        $note = mb_substr(trim((string) ($b['note'] ?? '')), 0, 80);
+
+        $row = ['dose' => $dose, 'times' => $times, 'timing' => $timing, 'days' => $days, 'note' => $note,
+            'user_id' => (int) $me['id'], 'at' => self::now()];
+        $have = DB::selectOne('SELECT id FROM dose_labels WHERE sale_id=? AND drug_id=?', [$saleId, $drugId]);
+        if ($have) {
+            DB::update('UPDATE dose_labels SET dose=?,times=?,timing=?,days=?,note=?,user_id=?,at=? WHERE id=?',
+                [$dose, $times, $timing, $days, $note, (int) $me['id'], self::now(), (int) $have->id]);
+        } else {
+            DB::insert('INSERT INTO dose_labels(sale_id,drug_id,dose,times,timing,days,note,user_id,at) VALUES(?,?,?,?,?,?,?,?,?)',
+                [$saleId, $drugId, $dose, $times, $timing, $days, $note, (int) $me['id'], self::now()]);
+        }
+        $this->audit((int) $me['id'], 'dose_label', $sale->ref . ' #' . $drugId . ' ' . $dose . ' x' . $times . ' ' . $timing . ' ' . $days . 'd');
+
+        return $this->doseLabels($saleId);
+    }
+
+    /** Every sticker on an invoice, with the drug name and the patient it is for. */
+    public function doseLabels(int $saleId): array
+    {
+        $sale = DB::selectOne('SELECT id, ref, customer, at FROM sales WHERE id=?', [$saleId]);
+
+        return ['sale' => $sale ? ['id' => (int) $sale->id, 'ref' => $sale->ref, 'customer' => (string) $sale->customer,
+            'at' => $sale->at] : null,
+            'rows' => array_map(fn ($r) => ['id' => (int) $r->id, 'drug_id' => (int) $r->drug_id,
+                'name_en' => (string) $r->name_en, 'name_ar' => (string) $r->name_ar, 'dose' => (string) $r->dose,
+                'times' => (int) $r->times, 'timing' => (string) $r->timing, 'days' => (int) $r->days,
+                'note' => (string) $r->note, 'at' => $r->at],
+                DB::select('SELECT l.*, d.name_en, d.name_ar FROM dose_labels l LEFT JOIN drugs d ON d.id=l.drug_id
+                            WHERE l.sale_id=? ORDER BY l.id', [$saleId]))];
+    }
+
+    public function doseDelete(int $id, array $me): array
+    {
+        $row = DB::selectOne('SELECT * FROM dose_labels WHERE id=?', [$id]);
+        if (!$row) throw new PharmacyException('الإرشادات مش موجودة', 404);
+        DB::delete('DELETE FROM dose_labels WHERE id=?', [$id]);
+        $this->audit((int) $me['id'], 'dose_label_delete', '#' . $id);
+
+        return ['deleted' => true];
     }
 
     // ---------------------------------------------------------- prescriptions

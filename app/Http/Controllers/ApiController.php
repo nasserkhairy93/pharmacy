@@ -43,6 +43,7 @@ class ApiController extends Controller
         'report_owed' => 'reports',
         'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
         'interaction_check' => 'sell', 'prescription_get' => 'sell', 'prescription_delete' => 'sell',
+        'dose_save' => 'sell', 'dose_get' => 'sell', 'dose_delete' => 'sell',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -260,6 +261,9 @@ class ApiController extends Controller
 
             case 'interaction_check': return app(Interactions::class)->checkIds($b['drug_ids'] ?? [], (string) ($b['allergies'] ?? ''), !empty($b['pregnant']));
             case 'prescription_get': return $ph->prescriptionGet((int) ($b['sale_id'] ?? 0));
+            case 'dose_save': return $ph->doseSave($b, $u);
+            case 'dose_get': return $ph->doseLabels((int) ($b['sale_id'] ?? 0));
+            case 'dose_delete': return $ph->doseDelete((int) ($b['id'] ?? 0), $u);
             case 'prescription_delete': return $ph->prescriptionDelete((int) ($b['id'] ?? 0), $u);
             case 'shift_current': return $ph->shiftCurrent($ph->seesCost($u));
             case 'shift_close': return $ph->shiftClose($u, $b);

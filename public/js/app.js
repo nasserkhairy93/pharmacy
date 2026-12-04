@@ -547,7 +547,7 @@ function setPrintPage(size, margin) {
 }
 
 /* Print the slip in #print on paper exactly the size of the slip, so the roll is not wasted. */
-function doPrint(widthMm) {
+function doPrint(widthMm, heightMm) {
   const el = document.getElementById('print');
   if (widthMm) {
     const was = el.style.display;
@@ -555,7 +555,7 @@ function doPrint(widthMm) {
     el.style.position = 'absolute';
     el.style.left = '-10000px';
     el.style.top = '0';
-    const mm = Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 2;
+    const mm = heightMm ? Math.ceil(heightMm) : Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 2;
     el.style.display = was;
     el.style.position = '';
     el.style.left = '';
@@ -617,7 +617,8 @@ async function openSale(id) {
     <table style="margin-top:8px"><thead><tr><th>الصنف</th><th>الصلاحية</th><th>الكمية</th><th class="num">السعر</th><th class="num">الإجمالي</th><th></th></tr></thead><tbody>
       ${s.lines.map((l) => `<tr><td>${esc(l.name_en)}</td><td>${esc(l.expiry || '')}</td><td>${Math.abs(l.qty)}</td>
         <td class="num">${money(l.unit_price)}</td><td class="num">${money(Math.abs(l.qty) * l.unit_price)}</td>
-        <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]},${s.customer_id && s.credit_cents > 0 ? 1 : 0})">مرتجع (${s.returnable[l.id]})</button>` : ''}</td></tr>`).join('')}
+        <td>${can('return_customer') && (s.returnable[l.id] > 0) ? `<button class="sm" onclick="returnLine(${l.id},${s.returnable[l.id]},${s.customer_id && s.credit_cents > 0 ? 1 : 0})">مرتجع (${s.returnable[l.id]})</button>` : ''}
+          <button class="sm" onclick="doseDlg(${s.id},${l.drug_id},'${esc(l.name_en).replace(/'/g, '')}')">إرشادات</button></td></tr>`).join('')}
     </tbody></table>
     <div class="row" style="margin-top:10px"><span class="spacer"></span><b>الصافي: ${money(s.net)}</b></div>
     <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
@@ -625,6 +626,11 @@ async function openSale(id) {
         <button class="b" id="rxUp">📷 ضيف صورة</button>
         <input type="file" id="rxFile" accept="image/*" capture="environment" style="display:none"></div>
       <div id="rxShot" style="margin-top:8px">${(s.prescriptions || []).length ? '' : '<div class="muted small">مفيش صورة على الفاتورة دي. تقدر تصور الروشتة بالموبايل أو تختار صورة من الجهاز.</div>'}</div>
+    </div>
+    <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <div class="row"><b class="small">ملصقات الجرعة</b><span class="spacer"></span>
+        ${(s.labels || []).length ? '<button class="b pri" id="dosePrint">طباعة الملصقات</button>' : ''}</div>
+      <div id="doseBox" style="margin-top:8px">${(s.labels || []).length ? '' : '<div class="muted small">اضغط "إرشادات" جنب أي صنف، واكتب الجرعة، والملصق هيتطبع على العلبة.</div>'}</div>
     </div>
     <div class="row" style="margin-top:12px"><button class="b" onclick="printSale(${JSON.stringify(s).replace(/"/g, '&quot;')})">طباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
   $('mbox').classList.add('wide');
@@ -636,6 +642,15 @@ async function openSale(id) {
       <button class="sm" onclick="printRx('${esc(x.url)}')">طباعة</button>
       <button class="sm" onclick="deleteRx(${x.id},${s.id})">حذف</button></div>`).join('');
   }
+  const labels = s.labels || [];
+  if (labels.length) {
+    $('doseBox').innerHTML = `<table><thead><tr><th>الصنف</th><th>الإرشادات</th><th></th></tr></thead><tbody>
+      ${labels.map((l) => `<tr><td>${esc(l.name_en)}</td><td class="small">${esc(doseText(l))}</td>
+        <td><button class="sm" onclick="doseDlg(${s.id},${l.drug_id},'${esc(l.name_en).replace(/'/g, '')}')">تعديل</button>
+        <button class="sm" onclick="deleteDose(${l.id},${s.id})">حذف</button></td></tr>`).join('')}
+    </tbody></table>`;
+    $('dosePrint').onclick = () => printDoseLabels(labels, s);
+  }
   $('rxUp').onclick = () => $('rxFile').click();
   $('rxFile').onchange = () => run(async () => {
     const f = $('rxFile').files[0];
@@ -644,6 +659,81 @@ async function openSale(id) {
     toast('اتحفظت صورة الروشتة', 'ok');
     openSale(s.id);
   });
+}
+
+/* 2026-12-04 -> 4 ديسمبر 2026, so the date cannot be read the wrong way round. */
+function arDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  if (!m) return iso || '';
+  const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  return Number(m[3]) + ' ' + months[Number(m[2]) - 1] + ' ' + m[1];
+}
+
+/* The Arabic line that goes on the box: "قرص · 3 مرات يومياً · بعد الأكل · لمدة 7 أيام". */
+function doseText(l) {
+  const times = Number(l.times) || 0;
+  const when = times === 1 ? 'مرة يومياً' : times === 2 ? 'مرتين يومياً' : (times ? times + ' مرات يومياً' : '');
+  const parts = [l.dose, when, l.timing].filter(Boolean);
+  let out = parts.join(' · ');
+  const d = Number(l.days) || 0;
+  if (d === 1) out += ' · لمدة يوم';
+  else if (d === 2) out += ' · لمدة يومين';
+  else if (d >= 3 && d <= 10) out += ' · لمدة ' + d + ' أيام';
+  else if (d > 10) out += ' · لمدة ' + d + ' يوم';
+  if (l.note) out += ' · ' + l.note;
+  return out || 'من غير إرشادات';
+}
+
+async function doseDlg(saleId, drugId, name) {
+  const all = await api('dose_get', { sale_id: saleId });
+  const cur = (all.rows || []).find((x) => Number(x.drug_id) === Number(drugId)) || { dose: 'قرص', times: 3, timing: 'بعد الأكل', days: 0, note: '' };
+  const doses = ['نص قرص', 'قرص', 'قرصين', 'كبسولة', '5 مل', '10 مل', 'نقط', 'بخة', 'لبوس'];
+  const timings = ['بعد الأكل', 'قبل الأكل', 'مع الأكل', 'على الريق', 'قبل النوم'];
+  modal(`<h3 style="margin-top:0">إرشادات ${esc(name)}</h3>
+    <div class="muted small">دي اللي بتطبع على الملصق اللي بيلزق على العلبة، بالعربي.</div>
+    <label>الجرعة في المرة</label>
+    <select id="dsDose">${doses.map((x) => `<option ${cur.dose === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <label>عدد المرات في اليوم</label>
+    <select id="dsTimes">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(cur.times) === n ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <label>إمتى</label>
+    <select id="dsWhen">${timings.map((x) => `<option ${cur.timing === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <label>لمدة كام يوم (اكتب 0 لو مستمر)</label>
+    <input id="dsDays" type="number" min="0" max="365" value="${Number(cur.days) || 0}">
+    <label>ملاحظة (اختياري)</label>
+    <input id="dsNote" maxlength="80" value="${esc(cur.note || '')}" placeholder="مثال: للالتهاب">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="dsGo">حفظ وطباعة</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('dsGo').onclick = () => run(async () => {
+    const r = await api('dose_save', { sale_id: saleId, drug_id: drugId, dose: $('dsDose').value, times: $('dsTimes').value,
+      timing: $('dsWhen').value, days: $('dsDays').value, note: $('dsNote').value });
+    closeModal(); toast('اتحفظت الإرشادات', 'ok');
+    openSale(saleId);
+    const mine = (r.rows || []).filter((x) => Number(x.drug_id) === Number(drugId));
+    if (mine.length) printDoseLabels(mine, r.sale || {});
+  });
+}
+
+async function deleteDose(id, saleId) {
+  if (!confirm('تحذف إرشادات الصنف ده؟')) return;
+  await run(async () => {
+    await api('dose_delete', { id });
+    toast('اتحذفت', 'ok');
+    openSale(saleId);
+  });
+}
+
+/* One 50mm sticker per item, on the sticker printer. */
+function printDoseLabels(labels, sale) {
+  const shop = esc((S.settings || {}).pharmacy_name || 'الصيدلية');
+  const patient = esc((sale && sale.customer) || '');
+  const when = sale && sale.at ? arDate(String(sale.at).slice(0, 10)) : '';
+  $('print').innerHTML = labels.map((l) => `<div style="width:50mm;height:30mm;overflow:hidden;box-sizing:border-box;font-family:Tahoma;padding:1.5mm;text-align:center;page-break-after:always">
+    <div style="font-size:8px">${shop}</div>
+    <div style="font-size:10px;font-weight:700;line-height:1.2">${esc(l.name_en)}</div>
+    ${l.name_ar ? `<div style="font-size:9px">${esc(l.name_ar)}</div>` : ''}
+    <div style="font-size:10px;font-weight:700;margin:1mm 0;line-height:1.3">${esc(doseText(l))}</div>
+    <div style="font-size:8px">${patient}${patient && when ? ' · ' : ''}${when}</div>
+  </div>`).join('');
+  doPrint(50, 30);
 }
 
 /* The prescription photo goes up as a file, not as JSON. */
