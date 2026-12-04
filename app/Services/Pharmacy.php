@@ -24,6 +24,7 @@ class Pharmacy
         'adjust' => ['admin', 'pharmacist'],
         'reports' => ['admin', 'pharmacist'],
         'users' => ['admin'],
+        'customers_edit' => ['admin', 'pharmacist'],
     ];
 
     public const ROLES = ['admin', 'pharmacist', 'cashier'];
@@ -35,6 +36,10 @@ class Pharmacy
     public const DEFAULT_MAX_DISCOUNT_PCT = 10;
 
     public const MOVEMENT_TYPES = ['purchase', 'sale', 'customer_return', 'supplier_return', 'adjustment'];
+
+    /** Loyalty: one point for every 10 EGP paid, and a point is worth 25 piasters when redeemed. */
+    public const POINTS_PER_EGP = 10;
+    public const POINT_VALUE_CENTS = 25;
 
     public static function now(): string
     {
@@ -561,8 +566,14 @@ class Pharmacy
         $mayChangePrice = $this->seesCost($me);
         $customer = trim((string) ($b['customer'] ?? ''));
         $today = self::today();
+        $customerId = (int) ($b['customer_id'] ?? 0);
+        $cust = $customerId > 0 ? $this->customer($customerId) : null;
+        if ($cust) $customer = $cust['name'];
+        $credit = !empty($b['credit']);
+        $redeemPoints = max(0, (int) ($b['points_redeem'] ?? 0));
+        if ($redeemPoints > 0 && !$cust) throw new PharmacyException('النقاط تحتاج عميل محدد', 422);
 
-        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today) {
+        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin) {
             $ref = $this->nextRef('S');
             DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
                 [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
@@ -611,7 +622,48 @@ class Pharmacy
                 $gross += $price * $qty;
                 $net += $netUnit * $qty;
             }
-            DB::update('UPDATE sales SET gross_cents=?, net_cents=? WHERE id=?', [$gross, $net, $saleId]);
+            // points and credit, once the invoice total is known
+            $pointsValue = 0;
+            $total = $net;
+            if ($redeemPoints > 0) {
+                if ($redeemPoints > $cust['points']) {
+                    throw new PharmacyException('العميل عنده ' . $cust['points'] . ' نقطة بس', 422);
+                }
+                $pointsValue = $redeemPoints * self::POINT_VALUE_CENTS;
+                if ($pointsValue > $net) throw new PharmacyException('قيمة النقاط أكبر من قيمة الفاتورة', 422);
+                if (!$isAdmin) {
+                    $totalBp = $discountBp + intdiv($pointsValue * 10000, max(1, $gross));
+                    if ($totalBp > $capBp) {
+                        throw new PharmacyException('الخصم + النقاط أكبر من أقصى خصم مسموح بيه (' . self::pct($capBp) . '%)', 422);
+                    }
+                }
+                $total = $net - $pointsValue;
+            }
+            $creditCents = 0;
+            if ($credit) {
+                if (!$cust) throw new PharmacyException('البيع بالآجل محتاج عميل محدد', 422);
+                if ($cust['credit_limit'] <= 0) throw new PharmacyException('العميل ده مش مسموح له بالآجل', 422);
+                if ($cust['balance'] + $total > $cust['credit_limit']) {
+                    throw new PharmacyException('الآجل هيتعدى الحد: عليه ' . number_format($cust['balance'] / 100, 2, '.', '')
+                        . ' والحد ' . number_format($cust['credit_limit'] / 100, 2, '.', '')
+                        . ' والفاتورة ' . number_format($total / 100, 2, '.', ''), 422);
+                }
+                $creditCents = $total;
+            }
+            DB::update('UPDATE sales SET gross_cents=?, net_cents=?, customer_id=?, points_cents=?, credit_cents=? WHERE id=?',
+                [$gross, $total, $cust['id'] ?? null, $pointsValue, $creditCents, $saleId]);
+            if ($cust) {
+                if ($creditCents > 0) {
+                    $this->ledger($cust['id'], 'charge', $creditCents, 0, $ref, $saleId, $me);
+                    $this->audit((int) $me['id'], 'credit_sale', $ref . ' ' . number_format($creditCents / 100, 2, '.', '') . ' ' . $cust['name']);
+                }
+                if ($redeemPoints > 0) $this->ledger($cust['id'], 'points_redeem', 0, -$redeemPoints, $ref, $saleId, $me);
+                $earned = intdiv($total, self::POINTS_PER_EGP * 100);
+                if ($earned > 0) $this->ledger($cust['id'], 'points_earn', 0, $earned, $ref, $saleId, $me);
+                if ($earned > 0 || $redeemPoints > 0) {
+                    $this->audit((int) $me['id'], 'points', $ref . ' +' . $earned . ' -' . $redeemPoints . ' ' . $cust['name']);
+                }
+            }
             $this->audit((int) $me['id'], 'sale', $ref . ' ' . $net / 100);
             if ($discountBp > $capBp) {
                 $this->audit((int) $me['id'], 'discount_override', $ref . ' ' . self::pct($discountBp) . '% over cap');
@@ -665,7 +717,9 @@ class Pharmacy
         }
 
         return ['id' => (int) $s->id, 'ref' => $s->ref, 'customer' => $s->customer,
+            'customer_id' => $s->customer_id === null ? null : (int) $s->customer_id,
             'discount_pct' => $s->discount_bp / 100, 'gross' => (int) $s->gross_cents, 'net' => (int) $s->net_cents,
+            'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
             'at' => $s->at, 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned];
     }
 
@@ -776,6 +830,131 @@ class Pharmacy
         }
 
         return $out;
+    }
+
+    // ------------------------------------------------------------- customers
+
+    public function customers(string $q = '', int $limit = 50): array
+    {
+        $limit = max(1, min($limit, 200));
+        $sql = 'SELECT c.*,
+                   COALESCE((SELECT SUM(l.amount_cents) FROM customer_ledger l WHERE l.customer_id=c.id),0) balance,
+                   COALESCE((SELECT SUM(l.points) FROM customer_ledger l WHERE l.customer_id=c.id),0) points
+                FROM customers c WHERE c.active=1';
+        $args = [];
+        if ($q !== '') {
+            $sql .= ' AND (c.name LIKE ? OR c.phone LIKE ?)';
+            $args = ['%' . $q . '%', '%' . $q . '%'];
+        }
+
+        return array_map(fn ($r) => $this->customerOut($r), DB::select($sql . ' ORDER BY c.name LIMIT ' . $limit, $args));
+    }
+
+    private function customerOut(object $r): array
+    {
+        return ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'note' => $r->note,
+            'credit_limit' => (int) $r->credit_limit_cents, 'balance' => (int) ($r->balance ?? 0),
+            'points' => (int) ($r->points ?? 0), 'at' => $r->at ?? null];
+    }
+
+    public function customer(int $id): array
+    {
+        $r = DB::selectOne('SELECT c.*,
+                   COALESCE((SELECT SUM(l.amount_cents) FROM customer_ledger l WHERE l.customer_id=c.id),0) balance,
+                   COALESCE((SELECT SUM(l.points) FROM customer_ledger l WHERE l.customer_id=c.id),0) points
+                FROM customers c WHERE c.id=?', [$id]);
+        if (!$r) throw new PharmacyException('العميل مش موجود', 404);
+
+        return $this->customerOut($r);
+    }
+
+    /** A new customer file, or an edit. The credit limit is a decision only the pharmacist makes. */
+    public function customerSave(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $name = trim((string) ($b['name'] ?? ''));
+        if ($name === '') throw new PharmacyException('اسم العميل مطلوب', 422);
+        $phone = preg_replace('/\s+/', '', trim((string) ($b['phone'] ?? '')));
+        if ($phone !== '' && !preg_match('/^[0-9+]{7,15}$/', $phone)) {
+            throw new PharmacyException('رقم التليفون لازم يكون أرقام بس (7 لـ15 رقم)', 422);
+        }
+        $note = mb_substr(trim((string) ($b['note'] ?? '')), 0, 255);
+        $limit = self::money($b['credit_limit'] ?? 0);
+        if ($limit < 0) throw new PharmacyException('حد الآجل ما ينفعش يكون بالسالب', 422);
+
+        if ($id > 0) {
+            $this->customer($id);
+            if ($phone !== '') {
+                $dup = DB::selectOne('SELECT id, name FROM customers WHERE phone=? AND id<>?', [$phone, $id]);
+                if ($dup) throw new PharmacyException('التليفون ده متسجل على: ' . $dup->name, 409);
+            }
+            DB::update('UPDATE customers SET name=?, phone=?, note=?, credit_limit_cents=? WHERE id=?',
+                [$name, $phone, $note, $limit, $id]);
+            $this->audit((int) $me['id'], 'customer_edit', $name . ' limit ' . number_format($limit / 100, 2, '.', ''));
+
+            return $this->customer($id);
+        }
+        if ($phone !== '') {
+            $dup = DB::selectOne('SELECT id, name FROM customers WHERE phone=?', [$phone]);
+            if ($dup) throw new PharmacyException('التليفون ده متسجل على: ' . $dup->name, 409);
+        }
+        DB::insert('INSERT INTO customers(name,phone,note,credit_limit_cents,active,created_by,at) VALUES(?,?,?,?,1,?,?)',
+            [$name, $phone, $note, $limit, (int) $me['id'], self::now()]);
+        $newId = (int) DB::getPdo()->lastInsertId();
+        $this->audit((int) $me['id'], 'customer_add', $name);
+
+        return $this->customer($newId);
+    }
+
+    public function customerActive(array $b, array $me): array
+    {
+        $id = (int) ($b['id'] ?? 0);
+        $c = $this->customer($id);
+        $active = !empty($b['active']) ? 1 : 0;
+        DB::update('UPDATE customers SET active=? WHERE id=?', [$active, $id]);
+        $this->audit((int) $me['id'], 'customer_active', $c['name'] . ' ' . ($active ? 'on' : 'off'));
+
+        return ['id' => $id, 'active' => $active];
+    }
+
+    /** A payment against what the customer owes. Never more than the balance. */
+    public function customerPay(array $b, array $me): array
+    {
+        $id = (int) ($b['customer_id'] ?? 0);
+        $c = $this->customer($id);
+        $amount = self::money($b['amount'] ?? 0);
+        if ($amount <= 0) throw new PharmacyException('المبلغ لازم يكون أكبر من صفر', 422);
+        if ($amount > $c['balance']) {
+            throw new PharmacyException('المبلغ أكبر من اللي عليه (' . number_format($c['balance'] / 100, 2, '.', '') . ' ج.م)', 422);
+        }
+        $note = mb_substr(trim((string) ($b['note'] ?? '')), 0, 255);
+        DB::insert('INSERT INTO customer_ledger(customer_id,at,kind,amount_cents,points,ref,sale_id,note,user_id) VALUES(?,?,?,?,0,?,NULL,?,?)',
+            [$id, self::now(), 'payment', -$amount, 'PAY', $note, (int) $me['id']]);
+        $this->audit((int) $me['id'], 'customer_payment', $c['name'] . ' ' . number_format($amount / 100, 2, '.', ''));
+
+        return $this->customer($id);
+    }
+
+    /** Everything that moved on this customer's account, newest first, for the printed statement. */
+    public function customerStatement(int $id): array
+    {
+        $c = $this->customer($id);
+        $ledger = array_map(fn ($r) => ['id' => (int) $r->id, 'at' => $r->at, 'kind' => $r->kind,
+            'amount' => (int) $r->amount_cents, 'points' => (int) $r->points, 'ref' => $r->ref,
+            'note' => $r->note, 'by' => $r->full_name],
+            DB::select('SELECT l.*, u.full_name FROM customer_ledger l LEFT JOIN ph_users u ON u.id=l.user_id
+                        WHERE l.customer_id=? ORDER BY l.id DESC LIMIT 200', [$id]));
+        $sales = array_map(fn ($r) => ['id' => (int) $r->id, 'ref' => $r->ref, 'net' => (int) $r->net_cents,
+            'credit' => (int) $r->credit_cents, 'at' => $r->at],
+            DB::select('SELECT * FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 30', [$id]));
+
+        return ['customer' => $c, 'ledger' => $ledger, 'sales' => $sales];
+    }
+
+    private function ledger(int $customerId, string $kind, int $amount, int $points, string $ref, ?int $saleId, array $me): void
+    {
+        DB::insert('INSERT INTO customer_ledger(customer_id,at,kind,amount_cents,points,ref,sale_id,note,user_id) VALUES(?,?,?,?,?,?,?,?,?)',
+            [$customerId, self::now(), $kind, $amount, $points, $ref, $saleId, '', (int) $me['id']]);
     }
 
     // -------------------------------------------------------------- barcodes

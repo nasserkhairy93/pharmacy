@@ -37,6 +37,8 @@ class ApiController extends Controller
         'catalog_review' => 'drugs_edit', 'catalog_apply' => 'drugs_edit',
         'barcode_lookup' => null, 'barcode_label' => null, 'barcode_save' => 'drugs_edit',
         'barcode_internal' => 'drugs_edit', 'barcode_import_preview' => 'drugs_edit', 'barcode_import_commit' => 'drugs_edit',
+        'customers' => null, 'customer_get' => null, 'customer_statement' => null,
+        'customer_save' => 'customers_edit', 'customer_pay' => 'customers_edit', 'customer_active' => 'customers_edit',
     ];
 
     private function fail(string $msg, int $code): JsonResponse
@@ -188,6 +190,12 @@ class ApiController extends Controller
             case 'barcode_internal': return $ph->barcodeInternal($b, $u);
             case 'barcode_import_preview': return $ph->barcodeImportPreview((string) ($b['csv'] ?? ''));
             case 'barcode_import_commit': return $ph->barcodeImportCommit((string) ($b['csv'] ?? ''), $u);
+            case 'customers': return ['rows' => $ph->customers((string) ($b['q'] ?? ''), (int) ($b['limit'] ?? 50))];
+            case 'customer_get': return $ph->customer($id());
+            case 'customer_statement': return $ph->customerStatement($id());
+            case 'customer_save': return $ph->customerSave($b, $u);
+            case 'customer_pay': return $ph->customerPay($b, $u);
+            case 'customer_active': return $ph->customerActive($b, $u);
             case 'drug_save': return $ph->drugSave($b, $u);
             case 'drug_active': return $ph->drugSetActive($id(), (bool) ($b['active'] ?? true), $u);
 

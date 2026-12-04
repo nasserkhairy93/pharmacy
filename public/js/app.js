@@ -45,6 +45,7 @@ const can = (perm) => {
     return_supplier: ['admin', 'pharmacist'], purchase: ['admin', 'pharmacist'], drugs_edit: ['admin', 'pharmacist'],
     adjust: ['admin', 'pharmacist'], reports: ['admin', 'pharmacist'], users: ['admin'],
     costs: ['admin', 'pharmacist'], price_edit: ['admin', 'pharmacist'],
+    customers_edit: ['admin', 'pharmacist'],
   };
   return (map[perm] || []).includes(r);
 };
@@ -107,6 +108,7 @@ const TABS = [
   ['alerts', 'التنبيهات', null],
   ['drugs', 'الأصناف', null],
   ['barcode', 'الباركود', 'drugs_edit'],
+  ['customers', 'العملاء', null],
   ['reports', 'التقارير', 'reports'],
   ['shift', 'الوردية', 'sell'],
   ['users', 'المستخدمين', 'users'],
@@ -136,7 +138,7 @@ function shell() {
 }
 
 function renderTab() {
-  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, alerts: alertsView,
+  const map = { home: homeView, sell: sellView, buy: buyView, returns: returnsView, stock: stockView, count: countView, barcode: barcodeView, customers: customersView, alerts: alertsView,
     drugs: drugsView, reports: reportsView, shift: shiftView, users: usersView, settings: settingsView };
   (map[S.tab] || homeView)();
 }
@@ -188,6 +190,7 @@ async function homeView() {
 
 async function sellView() {
   S.cart = S.cart || [];
+  S.saleCustomer = null;
   $('main').innerHTML = `
     <div class="pos">
       <div class="card">
@@ -205,7 +208,15 @@ async function sellView() {
         <div class="row"><h2 style="margin:0">الفاتورة</h2><span class="spacer"></span><span class="muted small" id="cartCount"></span></div>
         <div id="recent" class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0 8px"></div>
         <div id="cart"></div>
-        <label>العميل (اختياري)</label><input id="customer" placeholder="اسم العميل">
+        <label>العميل (اختياري)</label>
+        <input id="cust" placeholder="اكتب اسم العميل أو تليفونه" autocomplete="off">
+        <div id="custResults" class="results" style="margin-top:6px"></div>
+        <div id="custPick" class="small" style="margin-top:6px"></div>
+        <div class="row" style="margin-top:8px;align-items:flex-end">
+          <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="credit" style="width:auto"> بيع بالآجل</label>
+          <span class="spacer"></span>
+          <div style="max-width:130px"><label>نقاط تُستخدم</label><input id="pts" type="number" min="0" value="0"></div>
+        </div>
         <div class="inline" style="margin-top:8px">
           <div><label>خصم %${isAdmin() ? '' : ' (أقصى ' + discountCap() + '%)'}</label><input id="disc" type="number" min="0" max="${discountCap()}" step="0.5" value="0"></div>
           <div><button class="b ok" id="saveSale" style="width:100%">حفظ الفاتورة</button></div>
@@ -235,6 +246,46 @@ async function sellView() {
   $('unit').onchange = () => { S.unit = $('unit').value; };
   $('scanBtn').onclick = () => scanFlow((d) => { addToCart(d.id); return true; });
   $('saveSale').onclick = saveSale;
+  const showCust = () => {
+    const c = S.saleCustomer;
+    $('custPick').innerHTML = c
+      ? `<span class="chip">${esc(c.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
+         ${c.balance ? `<span class="chip bad">عليه ${money(c.balance)}</span>` : ''}
+         ${c.points ? `<span class="chip">${c.points} نقطة</span>` : ''}
+         ${c.credit_limit ? `<span class="muted small">حد الآجل ${money(c.credit_limit)}</span>` : '<span class="muted small">مفيش آجل</span>'}
+         <button class="sm" onclick="pickCustomer(null)">تغيير</button>`
+      : '<span class="muted small">مفيش عميل على الفاتورة (بيع نقدي).</span>';
+  };
+  window.showCust = showCust;
+  window.pickCustomer = (c) => {
+    S.saleCustomer = c;
+    $('cust').value = c ? c.name : '';
+    $('custResults').innerHTML = '';
+    if (!c && $('credit')) $('credit').checked = false;
+    showCust();
+    renderCart();
+  };
+  showCust();
+  $('cust').oninput = debounce(async () => {
+    const q = $('cust').value.trim();
+    if (q.length < 2 || S.saleCustomer) { $('custResults').innerHTML = ''; return; }
+    const r = await run(() => api('customers', { q, limit: 6 }));
+    if (!r) return;
+    $('custResults').innerHTML = r.rows.length ? r.rows.map((c) => `
+      <div class="r" data-id="${c.id}"><b>${esc(c.name)}</b> <span class="muted small">${esc(c.phone)}</span>
+        <span class="spacer"></span>${c.balance ? `<span class="chip bad">${money(c.balance)}</span>` : ''}
+        <span class="muted small">${c.points} نقطة</span></div>`).join('')
+      : '<div class="r muted">مفيش عميل بالاسم ده — تقدر تضيفه من تبويب العملاء</div>';
+    Array.from(document.querySelectorAll('#custResults .r')).forEach((el) => {
+      const c = r.rows.find((x) => x.id === Number(el.dataset.id));
+      if (c) el.onclick = () => window.pickCustomer(c);
+    });
+  }, 220);
+  $('credit').onchange = () => {
+    if ($('credit').checked && !S.saleCustomer) { toast('الآجل محتاج عميل محدد', 'warn'); $('credit').checked = false; }
+    renderCart();
+  };
+  $('pts').oninput = renderCart;
   $('holdGo').onclick = holdInvoice;
   $('holdsGo').onclick = holdsDlg;
   loadRecent();
@@ -291,11 +342,15 @@ function cartSetQty(i, v) {
 function cartRemove(i) { S.cart.splice(i, 1); renderCart(); }
 function cartPrice(i, v) { S.cart[i].price = Math.round(Number(v || 0) * 100); renderCart(); }
 
+const POINT_VALUE_CENTS = 25;   // one point is worth 25 piasters, same as the server
+
 function cartTotals() {
   const gross = S.cart.reduce((a, l) => a + l.price * l.qty, 0);
   const pct = Math.min(discountCap(), Math.max(0, Number($('disc') ? $('disc').value : 0) || 0));
   const net = Math.round(gross * (100 - pct) / 100);
-  return { gross, pct, net };
+  const points = S.saleCustomer ? Math.max(0, Math.floor(Number($('pts') ? $('pts').value : 0) || 0)) : 0;
+  const pointsValue = Math.min(net, points * POINT_VALUE_CENTS);
+  return { gross, pct, net, points, pointsValue, due: net - pointsValue };
 }
 
 async function loadRecent() {
@@ -394,7 +449,9 @@ function renderCart() {
   $('totals').innerHTML = `
     <div class="totals"><span class="muted">الإجمالي قبل الخصم</span><span>${money(t.gross)}</span></div>
     <div class="totals"><span class="muted">خصم ${t.pct}%</span><span>−${money(t.gross - t.net)}</span></div>
-    <div class="totals grand"><span>الصافي</span><span>${money(t.net)}</span></div>`;
+    ${t.pointsValue ? `<div class="totals"><span class="muted">${t.points} نقطة</span><span>−${money(t.pointsValue)}</span></div>` : ''}
+    <div class="totals grand"><span>الصافي</span><span>${money(t.due)}</span></div>
+    ${$('credit') && $('credit').checked ? '<div class="totals"><span class="chip bad">آجل</span><span>' + money(t.due) + '</span></div>' : ''}`;
   $('cartCount').textContent = S.cart.reduce((a, l) => a + l.qty, 0) + ' وحدة';
 }
 
@@ -404,10 +461,17 @@ async function saveSale() {
   const sale = await run(() => api('sale_save', {
     lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, unit_price: money(l.price) })),
     discount_pct: t.pct,
-    customer: $('customer').value.trim(),
+    customer_id: S.saleCustomer ? S.saleCustomer.id : 0,
+    credit: !!($('credit') && $('credit').checked),
+    points_redeem: t.points,
   }));
   if (!sale) return;
   S.cart = [];
+  S.saleCustomer = null;
+  if ($('pts')) $('pts').value = 0;
+  if ($('credit')) $('credit').checked = false;
+  if ($('cust')) $('cust').value = '';
+  if (window.showCust) window.showCust();
   renderCart();
   toast('تم حفظ الفاتورة ' + sale.ref, 'ok');
   printSale(sale);
@@ -425,7 +489,9 @@ function printSale(sale) {
     <hr>
     <div style="display:flex;justify-content:space-between"><span>قبل الخصم</span><span>${money(sale.gross)}</span></div>
     ${sale.discount_pct ? `<div style="display:flex;justify-content:space-between"><span>خصم ${sale.discount_pct}%</span><span>−${money(sale.gross - sale.net)}</span></div>` : ''}
+    ${sale.points_cents ? `<div style="display:flex;justify-content:space-between"><span>نقاط مستخدمة</span><span>−${money(sale.points_cents)}</span></div>` : ''}
     <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px"><span>الإجمالي</span><span>${money(sale.net)}</span></div>
+    ${sale.credit_cents ? `<div style="display:flex;justify-content:space-between;font-weight:700"><span>آجل (على الحساب)</span><span>${money(sale.credit_cents)}</span></div>` : ''}
     <div style="text-align:center;margin-top:6px">شكرًا لزيارتكم</div>
   </div>`;
   setTimeout(() => window.print(), 80);
@@ -847,6 +913,103 @@ function printLabel(l) {
   const box = $('bcLabel');
   if (box) box.innerHTML = `<div class="muted small">شكل الليبل قبل الطباعة (50 مم):</div>
     <div style="display:inline-block;border:1px dashed #bbb;padding:4px;background:#fff;margin-top:6px">${labelHtml(l)}</div>`;
+  setTimeout(() => window.print(), 80);
+}
+
+/* --------------------------------------------------------------- customers */
+
+async function customersView() {
+  $('main').innerHTML = `
+    <div class="card">
+      <div class="row"><h2 style="margin:0">العملاء</h2><span class="spacer"></span>
+        <input id="cq" placeholder="بحث بالاسم أو التليفون" style="max-width:280px">
+        ${can('customers_edit') ? '<button class="b pri" onclick="customerForm()">+ عميل جديد</button>' : ''}</div>
+      <div class="muted small" style="margin-top:6px">الآجل والنقاط بيتسجلوا على العميل. حد الآجل بيتحدد من المدير أو الصيدلي بس.</div>
+      <div id="crows" style="margin-top:10px" class="muted">...</div>
+    </div>`;
+  const load = async () => {
+    const r = await run(() => api('customers', { q: $('cq').value.trim(), limit: 100 }));
+    if (!r) return;
+    $('crows').innerHTML = r.rows.length ? `<table><thead><tr><th>العميل</th><th>التليفون</th><th class="num">عليه</th><th class="num">حد الآجل</th><th class="num">نقاط</th><th></th></tr></thead><tbody>
+      ${r.rows.map((c) => `<tr><td>${esc(c.name)}</td><td class="small">${esc(c.phone || '—')}</td>
+        <td class="num">${c.balance ? `<b style="color:#b00020">${money(c.balance)}</b>` : '—'}</td>
+        <td class="num">${c.credit_limit ? money(c.credit_limit) : '—'}</td>
+        <td class="num">${c.points}</td>
+        <td><button class="sm" onclick="statementDlg(${c.id})">كشف حساب</button>
+          ${can('customers_edit') ? `<button class="sm" onclick="payDlg(${c.id},${c.balance})">دفعة</button>
+          <button class="sm" onclick="customerForm(${c.id})">تعديل</button>` : ''}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="muted">مفيش عملاء لسه. أضف أول عميل من الزرار اللي فوق.</div>';
+  };
+  $('cq').oninput = debounce(load, 250);
+  load();
+}
+
+async function customerForm(id) {
+  const c = id ? await run(() => api('customer_get', { id })) : { name: '', phone: '', note: '', credit_limit: 0 };
+  if (!c) return;
+  modal(`<h3 style="margin-top:0">${id ? 'تعديل عميل' : 'عميل جديد'}</h3>
+    <label>الاسم</label><input id="cn" value="${esc(c.name)}">
+    <label>التليفون</label><input id="cp" value="${esc(c.phone)}" inputmode="tel">
+    <label>حد الآجل (جنيه، صفر = مفيش آجل)</label><input id="cl" type="number" min="0" step="1" value="${(c.credit_limit / 100).toFixed(0)}">
+    <label>ملاحظة</label><input id="cnote" value="${esc(c.note || '')}">
+    ${id && c.balance ? `<div class="muted small" style="margin-top:6px">عليه دلوقتي ${money(c.balance)} ج.م · ${c.points} نقطة</div>` : ''}
+    <div class="row" style="margin-top:12px"><button class="b pri" id="cGo">حفظ</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('cGo').onclick = () => run(async () => {
+    const r = await api('customer_save', { id: id || 0, name: $('cn').value.trim(), phone: $('cp').value.trim(),
+      credit_limit: $('cl').value || 0, note: $('cnote').value.trim() });
+    closeModal();
+    toast('اتحفظ العميل ' + r.name, 'ok');
+    customersView();
+  });
+}
+
+function payDlg(id, balance) {
+  modal(`<h3 style="margin-top:0">دفعة من العميل</h3>
+    <div class="muted small">عليه ${money(balance)} ج.م</div>
+    <label>المبلغ المدفوع (جنيه)</label><input id="paAmt" type="number" min="0" step="0.5" value="${(balance / 100).toFixed(2)}">
+    <label>ملاحظة (اختياري)</label><input id="paNote">
+    <div class="row" style="margin-top:12px"><button class="b pri" id="paGo">تسجيل الدفعة</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
+  $('paGo').onclick = () => run(async () => {
+    const c = await api('customer_pay', { customer_id: id, amount: $('paAmt').value, note: $('paNote').value.trim() });
+    closeModal();
+    toast('باقي عليه ' + money(c.balance) + ' ج.م', 'ok');
+    customersView();
+  });
+}
+
+async function statementDlg(id) {
+  const st = await run(() => api('customer_statement', { id }));
+  if (!st) return;
+  const kindAr = { charge: 'آجل', payment: 'دفعة', points_earn: 'نقاط كسبها', points_redeem: 'نقاط استخدمها' };
+  modal(`<h3 style="margin-top:0">كشف حساب ${esc(st.customer.name)}</h3>
+    <div class="row"><span class="chip">عليه ${money(st.customer.balance)} ج.م</span>
+      <span class="chip">${st.customer.points} نقطة</span>
+      ${st.customer.credit_limit ? `<span class="chip">حد ${money(st.customer.credit_limit)}</span>` : ''}</div>
+    <table style="margin-top:10px"><thead><tr><th>التاريخ</th><th>الحركة</th><th class="num">المبلغ</th><th class="num">نقاط</th><th>الفاتورة</th><th>بواسطة</th></tr></thead><tbody>
+    ${st.ledger.map((l) => `<tr><td class="small">${esc(l.at)}</td><td>${kindAr[l.kind] || l.kind}</td>
+      <td class="num">${l.amount ? money(l.amount) : '—'}</td><td class="num">${l.points || '—'}</td>
+      <td class="small">${esc(l.ref || '')}</td><td class="small">${esc(l.by || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">مفيش حركة لسه</td></tr>'}
+    </tbody></table>
+    <div class="row" style="margin-top:12px"><button class="b" id="stPrint">طباعة الكشف</button>
+      <span class="spacer"></span><button class="b" onclick="closeModal()">إغلاق</button></div>`);
+  $('stPrint').onclick = () => printStatement(st, kindAr);
+}
+
+function printStatement(st, kindAr) {
+  const rows = st.ledger.map((l) => `<tr><td>${esc(l.at.slice(0, 10))}</td><td>${kindAr[l.kind] || l.kind}</td>
+    <td>${l.amount ? money(l.amount) : '—'}</td><td>${l.points || ''}</td></tr>`).join('');
+  $('print').innerHTML = `<div style="width:80mm;font-family:Tahoma;font-size:11px;padding:2mm">
+    <div style="text-align:center;font-weight:700;font-size:14px">الصيدلية</div>
+    <div style="text-align:center">كشف حساب</div>
+    <div style="text-align:center">${esc(st.customer.name)}${st.customer.phone ? ' · ' + esc(st.customer.phone) : ''}</div>
+    <hr>
+    <table style="width:100%;font-size:10px"><thead><tr><th>التاريخ</th><th>الحركة</th><th>مبلغ</th><th>نقاط</th></tr></thead><tbody>${rows}</tbody></table>
+    <hr>
+    <div style="display:flex;justify-content:space-between;font-weight:700"><span>الباقي عليه</span><span>${money(st.customer.balance)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>النقاط</span><span>${st.customer.points}</span></div>
+  </div>`;
   setTimeout(() => window.print(), 80);
 }
 
