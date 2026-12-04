@@ -281,11 +281,16 @@ async function sellView() {
   window.showCust = showCust;
   window.pickCustomer = (c) => {
     S.saleCustomer = c;
+    // the customer's own allergy and pregnancy come onto the invoice without retyping
+    if (c) S.patient = { pregnant: !!c.pregnant, allergies: c.allergies || '' };
+    if ($('allergy')) $('allergy').value = (S.patient && S.patient.allergies) || '';
+    if ($('preg')) $('preg').checked = !!(S.patient && S.patient.pregnant);
     $('cust').value = c ? c.name : '';
     $('custResults').innerHTML = '';
     if (!c && $('credit')) $('credit').checked = false;
     showCust();
     renderCart();
+    if (c) checkInteractions();
   };
   showCust();
   $('cust').oninput = debounce(async () => {
@@ -1572,19 +1577,22 @@ async function customersView() {
 }
 
 async function customerForm(id) {
-  const c = id ? await run(() => api('customer_get', { id })) : { name: '', phone: '', note: '', credit_limit: 0 };
+  const c = id ? await run(() => api('customer_get', { id })) : { name: '', phone: '', note: '', credit_limit: 0, allergies: '', pregnant: 0 };
   if (!c) return;
   modal(`<h3 style="margin-top:0">${id ? 'تعديل عميل' : 'عميل جديد'}</h3>
     <label>الاسم</label><input id="cn" value="${esc(c.name)}">
     <label>التليفون</label><input id="cp" value="${esc(c.phone)}" inputmode="tel">
     <label>حد الآجل (جنيه، صفر = مفيش آجل)</label><input id="cl" type="number" min="0" step="1" value="${(c.credit_limit / 100).toFixed(0)}">
+    <label>حساسية معروفة (بتظهر لوحدها على الفاتورة)</label><input id="calg" value="${esc(c.allergies || '')}" placeholder="مثال: بنسلين">
+    <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="cpreg" style="width:auto" ${c.pregnant ? 'checked' : ''}> مريضة حامل</label>
     <label>ملاحظة</label><input id="cnote" value="${esc(c.note || '')}">
     ${id && c.balance ? `<div class="muted small" style="margin-top:6px">عليه دلوقتي ${money(c.balance)} ج.م · ${c.points} نقطة</div>` : ''}
     <div class="row" style="margin-top:12px"><button class="b pri" id="cGo">حفظ</button>
       <span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
   $('cGo').onclick = () => run(async () => {
     const r = await api('customer_save', { id: id || 0, name: $('cn').value.trim(), phone: $('cp').value.trim(),
-      credit_limit: $('cl').value || 0, note: $('cnote').value.trim() });
+      credit_limit: $('cl').value || 0, note: $('cnote').value.trim(),
+      allergies: $('calg').value.trim(), pregnant: $('cpreg').checked ? 1 : 0 });
     closeModal();
     toast('اتحفظ العميل ' + r.name, 'ok');
     customersView();

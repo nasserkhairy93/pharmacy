@@ -781,6 +781,11 @@ class Pharmacy
         if ($redeemPoints > 0 && !$cust) throw new PharmacyException('النقاط تحتاج عميل محدد', 422);
         $allergies = mb_substr(trim((string) ($b['allergies'] ?? '')), 0, 120);
         $pregnant = !empty($b['pregnant']);
+        // The file is the memory: a known allergy or a pregnancy comes back without anyone retyping it.
+        if ($cust) {
+            if ($allergies === '' && (string) ($cust['allergies'] ?? '') !== '') $allergies = (string) $cust['allergies'];
+            if (!$pregnant && (int) ($cust['pregnant'] ?? 0) === 1) $pregnant = true;
+        }
 
         // A double click, a double tap or a retry after a slow screen must not make a second invoice.
         $requestKey = mb_substr(trim((string) ($b['request_key'] ?? '')), 0, 64);
@@ -882,6 +887,10 @@ class Pharmacy
             DB::update('UPDATE sales SET gross_cents=?, net_cents=?, customer_id=?, points_cents=?, credit_cents=?, paid_cash_cents=?, paid_card_cents=? WHERE id=?',
                 [$gross, $total, $cust['id'] ?? null, $pointsValue, $creditCents, $cashPaid, $cardPaid, $saleId]);
             if ($cust) {
+                if ($allergies !== (string) ($cust['allergies'] ?? '') || ($pregnant ? 1 : 0) !== (int) ($cust['pregnant'] ?? 0)) {
+                    DB::update('UPDATE customers SET allergies=?, pregnant=? WHERE id=?', [$allergies, $pregnant ? 1 : 0, (int) $cust['id']]);
+                    $this->audit((int) $me['id'], 'customer_allergy', (string) $cust['name'] . ' ' . $allergies . ($pregnant ? ' (حامل)' : ''));
+                }
                 if ($creditCents > 0) {
                     $this->ledger($cust['id'], 'charge', $creditCents, 0, $ref, $saleId, $me);
                     $this->audit((int) $me['id'], 'credit_sale', $ref . ' ' . number_format($creditCents / 100, 2, '.', '') . ' ' . $cust['name']);
@@ -1247,6 +1256,7 @@ class Pharmacy
     private function customerOut(object $r): array
     {
         return ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'note' => $r->note,
+            'allergies' => (string) ($r->allergies ?? ''), 'pregnant' => (int) ($r->pregnant ?? 0),
             'credit_limit' => (int) $r->credit_limit_cents, 'balance' => (int) ($r->balance ?? 0),
             'points' => (int) ($r->points ?? 0), 'at' => self::toLocal($r->at) ?? null];
     }
@@ -1275,6 +1285,11 @@ class Pharmacy
         $note = mb_substr(trim((string) ($b['note'] ?? '')), 0, 255);
         $limit = self::money($b['credit_limit'] ?? 0);
         if ($limit < 0) throw new PharmacyException('حد الآجل ما ينفعش يكون بالسالب', 422);
+        // The allergy and the pregnancy travel with the customer, so they are on the next invoice too.
+        $hasAllergyField = array_key_exists('allergies', $b);
+        $allergies = mb_substr(trim((string) ($b['allergies'] ?? '')), 0, 120);
+        $hasPregnantField = array_key_exists('pregnant', $b);
+        $pregnant = !empty($b['pregnant']) ? 1 : 0;
 
         if ($id > 0) {
             $this->customer($id);
@@ -1282,8 +1297,17 @@ class Pharmacy
                 $dup = DB::selectOne('SELECT id, name FROM customers WHERE phone=? AND id<>?', [$phone, $id]);
                 if ($dup) throw new PharmacyException('التليفون ده متسجل على: ' . $dup->name, 409);
             }
-            DB::update('UPDATE customers SET name=?, phone=?, note=?, credit_limit_cents=? WHERE id=?',
-                [$name, $phone, $note, $limit, $id]);
+            $before = $this->customer($id);
+            DB::update('UPDATE customers SET name=?, phone=?, note=?, credit_limit_cents=?, allergies=?, pregnant=? WHERE id=?',
+                [$name, $phone, $note, $limit,
+                    $hasAllergyField ? $allergies : (string) ($before['allergies'] ?? ''),
+                    $hasPregnantField ? $pregnant : (int) ($before['pregnant'] ?? 0), $id]);
+            if ($hasAllergyField && $allergies !== (string) ($before['allergies'] ?? '')) {
+                $this->audit((int) $me['id'], 'customer_allergy', $name . ' ' . $allergies);
+            }
+            if ($hasPregnantField && $pregnant !== (int) ($before['pregnant'] ?? 0)) {
+                $this->audit((int) $me['id'], 'customer_pregnant', $name . ' ' . ($pregnant ? 'yes' : 'no'));
+            }
             $this->audit((int) $me['id'], 'customer_edit', $name . ' limit ' . number_format($limit / 100, 2, '.', ''));
 
             return $this->customer($id);
@@ -1292,8 +1316,8 @@ class Pharmacy
             $dup = DB::selectOne('SELECT id, name FROM customers WHERE phone=?', [$phone]);
             if ($dup) throw new PharmacyException('التليفون ده متسجل على: ' . $dup->name, 409);
         }
-        DB::insert('INSERT INTO customers(name,phone,note,credit_limit_cents,active,created_by,at) VALUES(?,?,?,?,1,?,?)',
-            [$name, $phone, $note, $limit, (int) $me['id'], self::now()]);
+        DB::insert('INSERT INTO customers(name,phone,note,credit_limit_cents,allergies,pregnant,active,created_by,at) VALUES(?,?,?,?,?,?,1,?,?)',
+            [$name, $phone, $note, $limit, $allergies, $pregnant, (int) $me['id'], self::now()]);
         $newId = (int) DB::getPdo()->lastInsertId();
         $this->audit((int) $me['id'], 'customer_add', $name);
 
