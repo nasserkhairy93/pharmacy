@@ -497,8 +497,20 @@ function renderCart() {
     <div class="totals"><span class="muted">خصم ${t.pct}%</span><span>−${money(t.gross - t.net)}</span></div>
     ${t.pointsValue ? `<div class="totals"><span class="muted">${t.points} نقطة</span><span>−${money(t.pointsValue)}</span></div>` : ''}
     <div class="totals grand"><span>الصافي</span><span>${money(t.due)}</span></div>
-    ${$('credit') && $('credit').checked ? '<div class="totals"><span class="chip bad">آجل</span><span>' + money(t.due) + '</span></div>' : ''}`;
+    ${$('credit') && $('credit').checked ? '<div class="totals"><span class="chip bad">آجل</span><span>' + money(t.due) + '</span></div>' : ''}
+    ${$('credit') && $('credit').checked ? '' : `<div style="margin-top:8px">
+      <div class="row" style="gap:6px">
+        ${[['cash', 'كاش'], ['card', 'كارت'], ['mixed', 'ميكس']].map(([k, ar]) => `<button class="b ${(S.payMethod || 'cash') === k ? 'pri' : ''}" data-pay="${k}" style="flex:1">${ar}</button>`).join('')}
+      </div>
+      ${(S.payMethod || 'cash') === 'mixed' ? `<div class="row" style="margin-top:6px"><label style="margin:0">المبلغ على الكارت</label>
+        <input id="cardAmt" inputmode="decimal" value="${S.cardAmount || money(t.due)}" style="max-width:110px">
+        <span class="muted small">والباقي كاش ${money(Math.max(0, t.due - money(S.cardAmount || 0)))}</span></div>` : ''}
+    </div>`}`;
   $('cartCount').textContent = S.cart.reduce((a, l) => a + l.qty, 0) + ' وحدة';
+  document.querySelectorAll('#totals button[data-pay]').forEach((b) => {
+    b.onclick = () => { S.payMethod = b.dataset.pay; if (b.dataset.pay === 'mixed' && !S.cardAmount) S.cardAmount = money(t.due); renderCart(); };
+  });
+  if ($('cardAmt')) $('cardAmt').oninput = (e) => { S.cardAmount = e.target.value; }
   if ($('rxwarn')) checkInteractions();
 }
 
@@ -510,6 +522,8 @@ async function saveSale() {
     discount_pct: t.pct,
     customer_id: S.saleCustomer ? S.saleCustomer.id : 0,
     credit: !!($('credit') && $('credit').checked),
+    pay_method: S.payMethod || 'cash',
+    card_amount: S.payMethod === 'mixed' ? (S.cardAmount || 0) : 0,
     points_redeem: t.points,
     allergies: (S.patient && S.patient.allergies) || '',
     pregnant: S.patient && S.patient.pregnant ? 1 : 0,
@@ -519,6 +533,8 @@ async function saveSale() {
   S.saleCustomer = null;
   if ($('pts')) $('pts').value = 0;
   if ($('credit')) $('credit').checked = false;
+  S.payMethod = 'cash';
+  S.cardAmount = '';
   if ($('cust')) $('cust').value = '';
   if (window.showCust) window.showCust();
   renderCart();
@@ -583,6 +599,9 @@ function printSale(sale) {
     ${sale.points_cents ? `<div style="display:flex;justify-content:space-between"><span>نقاط مستخدمة</span><span>−${money(sale.points_cents)}</span></div>` : ''}
     <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px"><span>الإجمالي</span><span>${money(sale.net)}</span></div>
     ${sale.credit_cents ? `<div style="display:flex;justify-content:space-between;font-weight:700"><span>آجل (على الحساب)</span><span>${money(sale.credit_cents)}</span></div>` : ''}
+    ${sale.pay && sale.pay.card > 0 ? `<div style="display:flex;justify-content:space-between"><span>كارت</span><span>${money(sale.pay.card)}</span></div>` : ''}
+    ${sale.pay && sale.pay.card > 0 && sale.pay.cash > 0 ? `<div style="display:flex;justify-content:space-between"><span>كاش</span><span>${money(sale.pay.cash)}</span></div>` : ''}
+    ${sale.pay && sale.pay.card > 0 ? '<div style="text-align:center;font-size:11px">مدفوع بالكارت</div>' : ''}
     ${printFoot()}
   </div>`;
   doPrint(80);
@@ -2023,7 +2042,8 @@ async function shiftView() {
         ${card('خصم ممنوح', money(s.discount))}
         ${card('مرتجعات', money(s.returns))}
         ${card('على حساب عملاء', money(s.credit))}
-        ${card('المتوقع في الدرج (تقديري)', money(s.cash_expected))}
+        ${card('كاش متوقع في الدرج', money(s.cash_expected))}
+        ${card('كارت متوقع', money(s.card_expected))}
       </div>
       <div style="margin-top:12px">${s.list.length ? `<table><thead><tr><th>الفاتورة</th><th>الوقت</th><th class="num">الصافي</th></tr></thead><tbody>
         ${s.list.map((x) => `<tr><td>${esc(x.ref)}</td><td>${esc((x.at || '').slice(11, 16))}</td><td class="num">${money(x.net)}</td></tr>`).join('')}
@@ -2038,10 +2058,12 @@ async function shiftView() {
   $('shClose').onclick = () => {
     if (!s.count_cash) { closeShift({}); return; }
     modal(`<h3 style="margin-top:0">تقفيل الوردية</h3>
-      <div class="muted small">عدّ النقدية اللي في الدرج واكتبها. المتوقع تقديري ${money(s.cash_expected)} ج.م (مبيعات ناقص اللي على حساب عملاء). الفرق بيتسجل ويطبع.</div>
-      <label>النقدية المعدودة (ج.م)</label><input id="shCash" inputmode="decimal" value="${(s.cash_expected / 100).toFixed(2)}">
+      <div class="muted small">عدّ النقدية اللي في الدرج، واقرأ إجمالي الشغل من ماكينة الكارت واكتبه. المتوقع تقديري: كاش ${money(s.cash_expected)} ج.م · كارت ${money(s.card_expected)} ج.م. الفرق بيتسجل ويطبع.</div>
+      <label>النقدية المعدودة في الدرج (ج.م)</label><input id="shCash" inputmode="decimal" value="${(s.cash_expected / 100).toFixed(2)}">
+      <label>إجمالي ماكينة الكارت (ج.م)</label><input id="shCard" inputmode="decimal" value="${(s.card_expected / 100).toFixed(2)}">
+      <div class="muted small">لو الماكينة مش مستخدمة سيبه 0.</div>
       <div class="row" style="margin-top:12px"><button class="b pri" id="shOk">اقفل الوردية</button><span class="spacer"></span><button class="b" onclick="closeModal()">إلغاء</button></div>`);
-    $('shOk').onclick = () => closeShift({ counted_cash: $('shCash').value });
+    $('shOk').onclick = () => closeShift({ counted_cash: $('shCash').value, counted_card: $('shCard').value });
   };
 }
 
@@ -2057,10 +2079,14 @@ function printShift(s) {
     <div style="display:flex;justify-content:space-between"><span>خصم</span><span>${money(s.discount)}</span></div>
     <div style="display:flex;justify-content:space-between"><span>مرتجعات</span><span>${money(s.returns)}</span></div>
     <div style="display:flex;justify-content:space-between"><span>على حساب عملاء</span><span>${money(s.credit)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>كاش متوقع</span><span>${money(s.cash_expected)}</span></div>
+    <div style="display:flex;justify-content:space-between"><span>كارت متوقع</span><span>${money(s.card_expected)}</span></div>
+    ${s.cash_refunds ? `<div style="display:flex;justify-content:space-between"><span>مرتجع كاش</span><span>−${money(s.cash_refunds)}</span></div>` : ''}
     ${s.counted_cash !== null && s.counted_cash !== undefined ? `<hr>
-      <div style="display:flex;justify-content:space-between"><span>المتوقع في الدرج (تقديري)</span><span>${money(s.cash_expected)}</span></div>
-      <div style="display:flex;justify-content:space-between"><span>المعدود</span><span>${money(s.counted_cash)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-weight:700"><span>الفرق</span><span dir="ltr">${s.cash_diff === 0 ? 'مطابق' : (s.cash_diff > 0 ? '+' : '−') + money(Math.abs(s.cash_diff))}</span></div>` : ''}
+      <div style="display:flex;justify-content:space-between"><span>الدرج: المعدود</span><span>${money(s.counted_cash)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-weight:700"><span>فرق الدرج</span><span dir="ltr">${s.cash_diff === 0 ? 'مطابق' : (s.cash_diff > 0 ? '+' : '−') + money(Math.abs(s.cash_diff))}</span></div>` : ''}
+    ${s.counted_card !== null && s.counted_card !== undefined ? `<div style="display:flex;justify-content:space-between"><span>الماكينة: المعدود</span><span>${money(s.counted_card)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-weight:700"><span>فرق الماكينة</span><span dir="ltr">${s.card_diff === 0 ? 'مطابق' : (s.card_diff > 0 ? '+' : '−') + money(Math.abs(s.card_diff))}</span></div>` : ''}
     <hr>
     <div style="text-align:center;margin-top:6px">توقيع المستلم: ................</div>
   </div>`;

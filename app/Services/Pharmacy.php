@@ -698,7 +698,12 @@ class Pharmacy
         $allergies = mb_substr(trim((string) ($b['allergies'] ?? '')), 0, 120);
         $pregnant = !empty($b['pregnant']);
 
-        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin, $allergies, $pregnant) {
+        $payMethod = (string) ($b['pay_method'] ?? 'cash');
+        if (!in_array($payMethod, ['cash', 'card', 'mixed'], true)) throw new PharmacyException('طريقة الدفع مش معروفة', 422);
+        $cardWanted = self::money($b['card_amount'] ?? 0);
+        if ($cardWanted < 0) throw new PharmacyException('مبلغ الكارت مش ممكن يكون سالب', 422);
+
+        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin, $allergies, $pregnant, $payMethod, $cardWanted) {
             $ref = $this->nextRef('S');
             DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
                 [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
@@ -775,8 +780,15 @@ class Pharmacy
                 }
                 $creditCents = $total;
             }
-            DB::update('UPDATE sales SET gross_cents=?, net_cents=?, customer_id=?, points_cents=?, credit_cents=? WHERE id=?',
-                [$gross, $total, $cust['id'] ?? null, $pointsValue, $creditCents, $saleId]);
+            // Where the money came from: the drawer or the card machine. Credit goes on the customer's account.
+            $due = $total - $creditCents;
+            $cardPaid = $payMethod === 'card' ? $due : ($payMethod === 'mixed' ? $cardWanted : 0);
+            if ($cardPaid > $due) {
+                throw new PharmacyException('مبلغ الكارت أكبر من المطلوب (' . number_format($due / 100, 2, '.', '') . ')', 422);
+            }
+            $cashPaid = $due - $cardPaid;
+            DB::update('UPDATE sales SET gross_cents=?, net_cents=?, customer_id=?, points_cents=?, credit_cents=?, paid_cash_cents=?, paid_card_cents=? WHERE id=?',
+                [$gross, $total, $cust['id'] ?? null, $pointsValue, $creditCents, $cashPaid, $cardPaid, $saleId]);
             if ($cust) {
                 if ($creditCents > 0) {
                     $this->ledger($cust['id'], 'charge', $creditCents, 0, $ref, $saleId, $me);
@@ -853,6 +865,9 @@ class Pharmacy
             'points_cents' => (int) $s->points_cents, 'credit_cents' => (int) $s->credit_cents,
             'at' => self::toLocal($s->at), 'cashier' => $s->cashier, 'lines' => $lines, 'returnable' => $returned,
             'buyer_tax_id' => (string) ($s->buyer_tax_id ?? ''),
+            'pay' => ['cash' => (int) ($s->paid_cash_cents ?? 0), 'card' => (int) ($s->paid_card_cents ?? 0),
+                'credit' => (int) $s->credit_cents,
+                'method' => (int) ($s->paid_card_cents ?? 0) === 0 ? 'cash' : ((int) ($s->paid_cash_cents ?? 0) === 0 ? 'card' : 'mixed')],
             'prescriptions' => $this->prescriptionGet((int) $s->id)['rows'],
             'labels' => $this->doseLabels((int) $s->id)['rows']];
     }
@@ -2105,6 +2120,22 @@ class Pharmacy
     }
 
     /** Money in, money out and what is left, between two moments ("YYYY-MM-DD HH:MM:SS"). */
+    /** Cash, card and credit for a window, with cash refunds taken back out of the drawer. */
+    private function paySplit(string $fromTs, string $toTs): array
+    {
+        $row = DB::selectOne('SELECT
+                COALESCE(SUM(CASE WHEN paid_cash_cents=0 AND paid_card_cents=0 THEN net_cents-credit_cents ELSE paid_cash_cents END),0) cash,
+                COALESCE(SUM(paid_card_cents),0) card,
+                COALESCE(SUM(credit_cents),0) credit
+            FROM sales WHERE at > ? AND at <= ?', [$fromTs, $toTs]);
+        // A customer return puts stock back, so its quantity is positive: the money out of the drawer is qty × price.
+        $refund = (int) (DB::selectOne("SELECT COALESCE(SUM(qty*unit_price_cents),0) r FROM stock_movements
+            WHERE type='customer_return' AND refund_method='cash' AND at > ? AND at <= ?", [$fromTs, $toTs])->r ?? 0);
+
+        return ['cash' => (int) $row->cash - $refund, 'card' => (int) $row->card, 'credit' => (int) $row->credit,
+            'cash_refunds' => $refund];
+    }
+
     private function totals(string $fromTs, string $toTs): array
     {
         $rows = DB::select("SELECT m.*, d.name_en FROM stock_movements m LEFT JOIN drugs d ON d.id=m.drug_id
@@ -2200,10 +2231,14 @@ class Pharmacy
         unset($t['sales'], $t['days']);
         $out = array_merge(['from' => self::toLocal($from), 'to' => self::toLocal($to)], $t, ['list' => $invoices]);
         $out['margin_pct'] = $out['revenue'] !== 0 ? round($out['profit'] * 100 / $out['revenue'], 1) : 0;
-        // Cash the drawer should hold: what was paid, not what was put on a customer's account.
-        $credit = (int) (DB::selectOne('SELECT COALESCE(SUM(credit_cents),0) c FROM sales WHERE at > ? AND at <= ?', [$from, $to])->c ?? 0);
-        $out['credit'] = $credit;
-        $out['cash_expected'] = $out['revenue'] - $credit;
+        // What the drawer and the card machine should hold: what was paid, not what went on a customer's account.
+        $split = $this->paySplit($from, $to);
+        $out['credit'] = $split['credit'];
+        $out['cash_sales'] = $split['cash'];
+        $out['card_sales'] = $split['card'];
+        $out['cash_refunds'] = $split['cash_refunds'];
+        $out['cash_expected'] = $split['cash'];
+        $out['card_expected'] = $split['card'];
         $out['hours_open'] = round(max(0, strtotime($to) - strtotime($from)) / 3600, 1);
         $out['max_hours'] = (int) ($this->settings()['shift_max_hours'] ?? 12);
         $out['count_cash'] = ((string) ($this->settings()['shift_count_cash'] ?? '1')) === '1';
@@ -2225,12 +2260,21 @@ class Pharmacy
             if ($counted < 0) throw new PharmacyException('counted_cash must be 0 or more', 422);
         }
         $diff = $counted === null ? null : $counted - $shift['cash_expected'];
+        // The card machine prints its own batch total, so it is counted the same way the drawer is.
+        $countedCard = null;
+        $rawCard = $b['counted_card'] ?? null;
+        if ($rawCard !== null && trim((string) $rawCard) !== '') {
+            $countedCard = self::money($rawCard);
+            if ($countedCard < 0) throw new PharmacyException('counted_card must be 0 or more', 422);
+        }
+        $cardDiff = $countedCard === null ? null : $countedCard - $shift['card_expected'];
         $id = (int) DB::table('shift_closes')->insertGetId([
             'opened_at' => $shift['from'], 'closed_at' => self::now(),
             'user_id' => (int) $me['id'], 'invoices' => $shift['invoices'],
             'revenue_cents' => $shift['revenue'], 'cost_cents' => $shift['cost'], 'profit_cents' => $shift['profit'],
             'discount_cents' => $shift['discount'], 'returns_cents' => $shift['returns'],
             'counted_cash_cents' => $counted, 'cash_diff_cents' => $diff,
+            'card_expected_cents' => $shift['card_expected'], 'card_counted_cents' => $countedCard, 'card_diff_cents' => $cardDiff,
         ]);
         $this->audit((int) $me['id'], 'shift_close', '#' . $id . ' ' . $shift['invoices'] . ' invoices ' . ($shift['revenue'] / 100)
             . ($counted === null ? '' : ' counted ' . ($counted / 100) . ' diff ' . ($diff / 100)));
@@ -2239,6 +2283,8 @@ class Pharmacy
         $out['id'] = $id;
         $out['counted_cash'] = $counted;
         $out['cash_diff'] = $diff;
+        $out['counted_card'] = $countedCard;
+        $out['card_diff'] = $cardDiff;
 
         return $this->seesCost($me) ? $out : self::withoutCost($out);
     }
