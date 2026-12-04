@@ -198,6 +198,7 @@ async function homeView() {
 async function sellView() {
   S.cart = S.cart || [];
   S.saleCustomer = null;
+  S.saleKey = null;
   S.patient = S.patient || { pregnant: false, allergies: '' };
   $('main').innerHTML = `
     <div class="pos">
@@ -514,10 +515,21 @@ function renderCart() {
   if ($('rxwarn')) checkInteractions();
 }
 
+/* One key per checkout attempt: a second click carries the same key, so the server keeps one invoice. */
+function saleRequestKey() {
+  if (!S.saleKey) S.saleKey = 'sk' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  return S.saleKey;
+}
+
 async function saveSale() {
+  if (S.savingSale) return;
   if (!S.cart.length) return toast('الفاتورة فاضية', 'bad');
+  S.savingSale = true;
+  const btn = $('saveSale');
+  if (btn) { btn.disabled = true; btn.textContent = 'بيتحفظ...'; }
   const t = cartTotals();
   const sale = await run(() => api('sale_save', {
+    request_key: saleRequestKey(),
     lines: S.cart.map((l) => ({ drug_id: l.drug_id, qty: l.qty, unit_price: money(l.price) })),
     discount_pct: t.pct,
     customer_id: S.saleCustomer ? S.saleCustomer.id : 0,
@@ -528,7 +540,10 @@ async function saveSale() {
     allergies: (S.patient && S.patient.allergies) || '',
     pregnant: S.patient && S.patient.pregnant ? 1 : 0,
   }));
+  S.savingSale = false;
+  if (btn) { btn.disabled = false; btn.textContent = 'حفظ الفاتورة'; }
   if (!sale) return;
+  S.saleKey = null;
   S.cart = [];
   S.saleCustomer = null;
   if ($('pts')) $('pts').value = 0;

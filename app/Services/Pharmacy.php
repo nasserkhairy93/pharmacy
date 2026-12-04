@@ -688,7 +688,6 @@ class Pharmacy
         $invoiceNo = trim((string) ($b['supplier_invoice_no'] ?? ''));
         $invoiceDate = trim((string) ($b['invoice_date'] ?? '')) ?: self::today();
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invoiceDate)) throw new PharmacyException('Invoice date must be YYYY-MM-DD', 422);
-
         return DB::transaction(function () use ($supplierName, $lines, $invoiceNo, $invoiceDate, $me) {
             $sup = DB::selectOne('SELECT * FROM suppliers WHERE name=?', [$supplierName]);
             $supplierId = $sup ? (int) $sup->id : (function () use ($supplierName) {
@@ -775,15 +774,23 @@ class Pharmacy
         $allergies = mb_substr(trim((string) ($b['allergies'] ?? '')), 0, 120);
         $pregnant = !empty($b['pregnant']);
 
+        // A double click, a double tap or a retry after a slow screen must not make a second invoice.
+        $requestKey = mb_substr(trim((string) ($b['request_key'] ?? '')), 0, 64);
+        if ($requestKey !== '') {
+            $already = DB::selectOne('SELECT id FROM sales WHERE request_key=?', [$requestKey]);
+            if ($already) return $this->saleGet((int) $already->id, $this->seesCost($me));
+        }
+
         $payMethod = (string) ($b['pay_method'] ?? 'cash');
         if (!in_array($payMethod, ['cash', 'card', 'mixed'], true)) throw new PharmacyException('طريقة الدفع مش معروفة', 422);
         $cardWanted = self::money($b['card_amount'] ?? 0);
         if ($cardWanted < 0) throw new PharmacyException('مبلغ الكارت مش ممكن يكون سالب', 422);
 
-        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin, $allergies, $pregnant, $payMethod, $cardWanted) {
+        try {
+        return DB::transaction(function () use ($lines, $discountBp, $capBp, $mayChangePrice, $customer, $me, $today, $cust, $credit, $redeemPoints, $isAdmin, $allergies, $pregnant, $payMethod, $cardWanted, $requestKey) {
             $ref = $this->nextRef('S');
-            DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at) VALUES(?,?,?,0,0,?,?)',
-                [$ref, $customer, $discountBp, (int) $me['id'], self::now()]);
+            DB::insert('INSERT INTO sales(ref,customer,discount_bp,gross_cents,net_cents,created_by,at,request_key) VALUES(?,?,?,0,0,?,?,?)',
+                [$ref, $customer, $discountBp, (int) $me['id'], self::now(), $requestKey ?: null]);
             $saleId = (int) DB::getPdo()->lastInsertId();
 
             // total wanted per drug, so two lines of the same drug cannot oversell together
@@ -894,6 +901,23 @@ class Pharmacy
 
             return $this->saleGet($saleId, $mayChangePrice);
         });
+        } catch (\Illuminate\Database\QueryException $e) {
+            // Two clicks that raced past the lookup: the unique key let only one of them through.
+            if ($requestKey !== '' && self::isUniqueViolation($e)) {
+                $already = DB::selectOne('SELECT id FROM sales WHERE request_key=?', [$requestKey]);
+                if ($already) return $this->saleGet((int) $already->id, $mayChangePrice);
+            }
+            throw $e;
+        }
+    }
+
+    /** SQLite, MySQL and Postgres each word it differently. */
+    private static function isUniqueViolation(\Illuminate\Database\QueryException $e): bool
+    {
+        $m = $e->getMessage();
+
+        return str_contains($m, 'UNIQUE constraint failed') || str_contains($m, 'Duplicate entry')
+            || str_contains($m, 'duplicate key');
     }
 
     /**
